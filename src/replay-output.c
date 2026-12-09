@@ -71,7 +71,9 @@ static void *replay_retire_thread(void *data)
 
 	/* Runs off the encoder thread: the player/decoder threads may still be
 	 * winding down, and the cache is torn down as a whole, so stopping hands
-	 * back every packet block in one go instead of trimming GOP by GOP. */
+	 * back every packet block in one go instead of trimming GOP by GOP. Every
+	 * cache reader resolves the pointer under the replay lock, so nothing can
+	 * still be inside the cache here. */
 	replay_buffer_player_destroy(retire->player);
 	replay_buffer_frame_decoder_destroy(retire->decoder);
 	replay_buffer_cache_destroy(retire->cache);
@@ -95,10 +97,6 @@ static void replay_join_retire(struct ffmpeg_muxer *stream)
  * fresh cache. */
 static void replay_retire_buffer(struct ffmpeg_muxer *stream)
 {
-	/* The previous retire finishes long before this one starts; join it so the
-	 * thread handle can be reused. */
-	replay_join_retire(stream);
-
 	if (stream->replay_mutex_initialized) {
 		pthread_mutex_lock(&stream->replay_mutex);
 	}
@@ -129,6 +127,10 @@ static void replay_retire_buffer(struct ffmpeg_muxer *stream)
 	if (!cache && !player && !decoder) {
 		return;
 	}
+
+	/* The previous retire finishes long before this one starts; join it so the
+	 * thread handle can be reused. */
+	replay_join_retire(stream);
 
 	struct replay_retire *retire = bzalloc(sizeof(*retire));
 	if (!retire) {
@@ -731,8 +733,11 @@ static void get_replay_info(void *data, calldata_t *cd)
 	struct replay_buffer_cache_info info;
 
 	/* One lock, one snapshot: the timeline must not see a start time from
-	 * before an eviction next to a keyframe count from after it. */
+	 * before an eviction next to a keyframe count from after it. The replay
+	 * lock also keeps a stop from destroying the cache mid-query. */
+	pthread_mutex_lock(&stream->replay_mutex);
 	replay_buffer_cache_get_info(stream->replay_cache, &info);
+	pthread_mutex_unlock(&stream->replay_mutex);
 
 	calldata_set_int(cd, "start_time_usec", info.start_usec);
 	calldata_set_int(cd, "end_time_usec", info.end_usec);
@@ -774,9 +779,12 @@ static void find_replay_keyframe(void *data, calldata_t *cd)
 	size_t ordinal = 0;
 
 	/* The buffer keeps rolling between the two calls, so the ordinal may have
-	 * been evicted. Report no keyframe instead of a zero timestamp. */
+	 * been evicted. Report no keyframe instead of a zero timestamp. The replay
+	 * lock keeps a stop from destroying the cache mid-query. */
+	pthread_mutex_lock(&stream->replay_mutex);
 	const bool found = replay_buffer_cache_find_keyframe(stream->replay_cache, time_usec, &ordinal) &&
 			   replay_buffer_cache_get_keyframe_info(stream->replay_cache, ordinal, &frame_info);
+	pthread_mutex_unlock(&stream->replay_mutex);
 	set_replay_keyframe_result(cd, found, ordinal, &frame_info);
 }
 
@@ -787,8 +795,10 @@ static void find_prev_replay_keyframe(void *data, calldata_t *cd)
 	struct replay_buffer_keyframe_info frame_info = {0};
 	size_t ordinal = 0;
 
+	pthread_mutex_lock(&stream->replay_mutex);
 	const bool found = replay_buffer_cache_find_prev_keyframe(stream->replay_cache, time_usec, &ordinal) &&
 			   replay_buffer_cache_get_keyframe_info(stream->replay_cache, ordinal, &frame_info);
+	pthread_mutex_unlock(&stream->replay_mutex);
 	set_replay_keyframe_result(cd, found, ordinal, &frame_info);
 }
 
@@ -799,8 +809,10 @@ static void find_next_replay_keyframe(void *data, calldata_t *cd)
 	struct replay_buffer_keyframe_info frame_info = {0};
 	size_t ordinal = 0;
 
+	pthread_mutex_lock(&stream->replay_mutex);
 	const bool found = replay_buffer_cache_find_next_keyframe(stream->replay_cache, time_usec, &ordinal) &&
 			   replay_buffer_cache_get_keyframe_info(stream->replay_cache, ordinal, &frame_info);
+	pthread_mutex_unlock(&stream->replay_mutex);
 	set_replay_keyframe_result(cd, found, ordinal, &frame_info);
 }
 
@@ -864,7 +876,9 @@ static void set_replay_limits(void *data, calldata_t *cd)
 	obs_data_release(settings);
 
 	stream->max_time = max_time_sec * 1000000LL;
+	pthread_mutex_lock(&stream->replay_mutex);
 	replay_buffer_cache_set_limits(stream->replay_cache, stream->max_time);
+	pthread_mutex_unlock(&stream->replay_mutex);
 }
 
 static void start_replay_playback(void *data, calldata_t *cd)
@@ -947,11 +961,19 @@ static void export_replay_selection(void *data, calldata_t *cd)
 		/* Resolve the range and take packet references in one pass. The
 		 * snapshot also reports the range the cache actually settled on, so
 		 * there is no second scan and no window between validation and
-		 * snapshot creation. */
-		replay_buffer_snapshot_t *snapshot = replay_buffer_cache_create_range_snapshot(
-			stream->replay_cache, start_usec, end_usec, &actual_start, &actual_end);
+		 * snapshot creation. The replay lock keeps a stop from destroying the
+		 * cache mid-query. */
+		pthread_mutex_lock(&stream->replay_mutex);
+		replay_buffer_cache_t *cache = stream->replay_cache;
+		replay_buffer_snapshot_t *snapshot =
+			cache ? replay_buffer_cache_create_range_snapshot(cache, start_usec, end_usec, &actual_start,
+									  &actual_end)
+			      : NULL;
+		pthread_mutex_unlock(&stream->replay_mutex);
 
-		if (!snapshot) {
+		if (!cache) {
+			result = REPLAY_EXPORT_ERR_INACTIVE;
+		} else if (!snapshot) {
 			blog(LOG_WARNING, "[replay] export: %.3fs - %.3fs does not resolve to a range",
 			     (double)start_usec / 1000000.0, (double)end_usec / 1000000.0);
 			result = REPLAY_EXPORT_ERR_INVALID;
@@ -962,8 +984,13 @@ static void export_replay_selection(void *data, calldata_t *cd)
 			stream->selection_export = true;
 			/* Only the GOPs the writer has not reached yet are protected; the
 			 * snapshot already holds its own references, but the buffered copy
-			 * must stay resolvable until it is written. */
-			replay_buffer_cache_set_pin(stream->replay_cache, actual_start, actual_end);
+			 * must stay resolvable until it is written. A stop may already have
+			 * replaced the cache; pinning a fresh one would be meaningless. */
+			pthread_mutex_lock(&stream->replay_mutex);
+			if (stream->replay_cache == cache) {
+				replay_buffer_cache_set_pin(cache, actual_start, actual_end);
+			}
+			pthread_mutex_unlock(&stream->replay_mutex);
 			replay_prepare_packets(stream, snapshot, 0);
 			blog(LOG_INFO, "[replay] export: %zu packets for %.3fs - %.3fs", stream->mux_packets.num,
 			     (double)actual_start / 1000000.0, (double)actual_end / 1000000.0);
@@ -990,7 +1017,9 @@ static void export_replay_selection(void *data, calldata_t *cd)
 				os_atomic_set_long(&stream->export_error, REPLAY_EXPORT_ERR_WRITE);
 				os_atomic_set_bool(&stream->muxing, false);
 				/* No thread was started to release the protection for us. */
+				pthread_mutex_lock(&stream->replay_mutex);
 				replay_buffer_cache_clear_pin(stream->replay_cache);
+				pthread_mutex_unlock(&stream->replay_mutex);
 				result = REPLAY_EXPORT_ERR_WRITE;
 			} else {
 				result = REPLAY_EXPORT_ERR_NONE;
@@ -1029,6 +1058,10 @@ static void export_replay_selections(void *data, calldata_t *cd)
 
 		replay_clear_export_jobs(stream);
 
+		/* The replay lock keeps a stop from destroying the cache while a range
+		 * is being resolved; each snapshot takes its own references. */
+		replay_buffer_cache_t *cache = NULL;
+
 		for (long long i = 0; i < count; i++) {
 			const int64_t start_usec = ranges[i * 2];
 			const int64_t end_usec = ranges[i * 2 + 1];
@@ -1039,8 +1072,13 @@ static void export_replay_selections(void *data, calldata_t *cd)
 				continue;
 			}
 
-			replay_buffer_snapshot_t *snapshot = replay_buffer_cache_create_range_snapshot(
-				stream->replay_cache, start_usec, end_usec, &actual_start, &actual_end);
+			pthread_mutex_lock(&stream->replay_mutex);
+			cache = stream->replay_cache;
+			replay_buffer_snapshot_t *snapshot =
+				cache ? replay_buffer_cache_create_range_snapshot(cache, start_usec, end_usec, &actual_start,
+										  &actual_end)
+				      : NULL;
+			pthread_mutex_unlock(&stream->replay_mutex);
 			if (!snapshot) {
 				continue;
 			}
@@ -1072,7 +1110,11 @@ static void export_replay_selections(void *data, calldata_t *cd)
 			stream->export_multi = true;
 			stream->export_merge = mode == REPLAY_EXPORT_MODE_MERGE;
 			stream->selection_export = true;
-			replay_buffer_cache_set_pin(stream->replay_cache, pin_start, pin_end);
+			pthread_mutex_lock(&stream->replay_mutex);
+			if (stream->replay_cache == cache) {
+				replay_buffer_cache_set_pin(cache, pin_start, pin_end);
+			}
+			pthread_mutex_unlock(&stream->replay_mutex);
 
 			if (stream->export_merge) {
 				struct replay_export_job *job = &stream->export_jobs.array[0];
@@ -1106,7 +1148,9 @@ static void export_replay_selections(void *data, calldata_t *cd)
 				os_atomic_set_long(&stream->export_state, REPLAY_EXPORT_FAILED);
 				os_atomic_set_long(&stream->export_error, REPLAY_EXPORT_ERR_WRITE);
 				os_atomic_set_bool(&stream->muxing, false);
+				pthread_mutex_lock(&stream->replay_mutex);
 				replay_buffer_cache_clear_pin(stream->replay_cache);
+				pthread_mutex_unlock(&stream->replay_mutex);
 				result = REPLAY_EXPORT_ERR_WRITE;
 			} else {
 				result = REPLAY_EXPORT_ERR_NONE;
@@ -1386,7 +1430,9 @@ static bool replay_write_packet_list(struct ffmpeg_muxer *stream, const char *te
 			if (!have_pin_progress || pkt->dts_usec - pin_progress_reported >= 100000) {
 				pin_progress_reported = pkt->dts_usec;
 				have_pin_progress = true;
+				pthread_mutex_lock(&stream->replay_mutex);
 				replay_buffer_cache_set_pin_progress(stream->replay_cache, pkt->dts_usec);
+				pthread_mutex_unlock(&stream->replay_mutex);
 			}
 		}
 	}
@@ -1480,7 +1526,9 @@ static void *replay_mux_thread(void *data)
 
 		os_atomic_set_long(&stream->export_error, ok ? REPLAY_EXPORT_ERR_NONE : REPLAY_EXPORT_ERR_WRITE);
 		os_atomic_set_long(&stream->export_state, ok ? REPLAY_EXPORT_DONE : REPLAY_EXPORT_FAILED);
+		pthread_mutex_lock(&stream->replay_mutex);
 		replay_buffer_cache_clear_pin(stream->replay_cache);
+		pthread_mutex_unlock(&stream->replay_mutex);
 		replay_clear_export_jobs(stream);
 		return NULL;
 	}
@@ -1523,7 +1571,9 @@ static void *replay_mux_thread(void *data)
 		if (selection_export && (!have_pin_progress || pkt->dts_usec - pin_progress_reported >= 100000)) {
 			pin_progress_reported = pkt->dts_usec;
 			have_pin_progress = true;
+			pthread_mutex_lock(&stream->replay_mutex);
 			replay_buffer_cache_set_pin_progress(stream->replay_cache, pkt->dts_usec);
+			pthread_mutex_unlock(&stream->replay_mutex);
 		}
 	}
 
@@ -1578,7 +1628,9 @@ finish: {
 		/* The export is over, whether it succeeded or not: everything that was
 		 * protected can now be retired by the normal rules. This is the backend
 		 * completion, not the UI watchdog. */
+		pthread_mutex_lock(&stream->replay_mutex);
 		replay_buffer_cache_clear_pin(stream->replay_cache);
+		pthread_mutex_unlock(&stream->replay_mutex);
 	}
 
 	/* Only a whole-buffer save is a "replay saved": the frontend answers that
@@ -1662,7 +1714,12 @@ static bool replay_save(struct ffmpeg_muxer *stream)
 		return false;
 	}
 
+	/* Taken under the replay lock so a stop cannot destroy the cache while the
+	 * snapshot is being built. */
+	pthread_mutex_lock(&stream->replay_mutex);
 	replay_buffer_snapshot_t *snapshot = replay_buffer_cache_create_snapshot(stream->replay_cache);
+	pthread_mutex_unlock(&stream->replay_mutex);
+
 	if (!snapshot) {
 		warn("Failed to create replay snapshot");
 		os_atomic_set_bool(&stream->muxing, false);
@@ -1772,7 +1829,11 @@ static void replay_data_process(struct ffmpeg_muxer *stream, struct encoder_pack
 		}
 	}
 
+	/* Resolve the cache under the replay lock: a stop detaches and destroys it
+	 * under the same lock, so a packet can never reach a freed cache. */
+	pthread_mutex_lock(&stream->replay_mutex);
 	replay_buffer_cache_push(stream->replay_cache, packet);
+	pthread_mutex_unlock(&stream->replay_mutex);
 
 	if (stream->save_ts && packet->sys_dts_usec >= stream->save_ts) {
 		if (os_atomic_load_bool(&stream->muxing)) {

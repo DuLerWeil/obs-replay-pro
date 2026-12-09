@@ -64,20 +64,6 @@ struct replay_buffer_cache_info {
 
 typedef struct replay_buffer_cache replay_buffer_cache_t;
 typedef struct replay_buffer_snapshot replay_buffer_snapshot_t;
-/* Packet/gop store detached from a cache so it can be released on a background
- * thread while the cache object keeps being used. Opaque storage owned by the
- * replay-buffer module; release it with replay_buffer_retired_free(). */
-typedef struct replay_buffer_retired {
-	void *blocks;
-	size_t blocks_num;
-	size_t blocks_capacity;
-	uint64_t first_block;
-	uint64_t first_index;
-	uint64_t next_index;
-	void *gops;
-	size_t gops_num;
-	size_t gops_capacity;
-} replay_buffer_retired_t;
 
 /* Creates an empty cache. Returns NULL on allocation failure. */
 replay_buffer_cache_t *replay_buffer_cache_create(size_t video_track_idx);
@@ -99,13 +85,6 @@ void replay_buffer_cache_clear_pin(replay_buffer_cache_t *cache);
 /* Drops all packets and keyframes, keeping the configured limits. Also resets
  * the drop counters and waits for a new video keyframe again. */
 void replay_buffer_cache_clear(replay_buffer_cache_t *cache);
-
-/* Moves the packet/gop store out of the cache, leaving it empty but valid. The
- * detached store is released without taking the cache lock, so a stop can hand
- * back a long buffer from another thread instead of blocking the encoder. */
-void replay_buffer_cache_steal(replay_buffer_cache_t *cache, replay_buffer_retired_t *retired);
-/* Releases a store obtained from replay_buffer_cache_steal(). */
-void replay_buffer_retired_free(replay_buffer_retired_t *retired);
 
 /* Called on the encoder/output thread. Takes its own packet reference.
  *
