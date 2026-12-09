@@ -27,6 +27,7 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -214,6 +215,8 @@ private:
 	void bindEncoders();
 	void toggleBuffer();
 	void applyLimits();
+	void loadLimits();
+	void saveLimits();
 	void togglePlayback();
 	void stopPlayback();
 
@@ -273,6 +276,7 @@ private:
 ReplayDock::ReplayDock(QWidget *parent) : QWidget(parent)
 {
 	buildUi();
+	loadLimits();
 
 	timer_ = new QTimer(this);
 	connect(timer_, &QTimer::timeout, this, [this]() { onTimer(); });
@@ -586,6 +590,7 @@ void ReplayDock::buildUi()
 	connect(startButton_, &QPushButton::clicked, this, [this]() { toggleBuffer(); });
 	connect(playButton_, &QToolButton::clicked, this, [this]() { togglePlayback(); });
 	connect(applyButton_, &QPushButton::clicked, this, [this]() { applyLimits(); });
+	connect(maxTimeSpin_, &QSpinBox::valueChanged, this, [this](int) { saveLimits(); });
 
 	/* Selections card: header, list and export actions. */
 	auto *selectionCard = new QFrame(this);
@@ -916,8 +921,40 @@ void ReplayDock::toggleBuffer()
 	updateControls();
 }
 
+void ReplayDock::loadLimits()
+{
+	config_t *config = obs_frontend_get_profile_config();
+	if (!config)
+		return;
+
+	const int saved = config_get_int(config, "obs-replay-pro", "max_time_sec");
+	if (saved <= 0)
+		return;
+
+	maxTimeSpin_->setValue(std::clamp(saved, maxTimeSpin_->minimum(), maxTimeSpin_->maximum()));
+	timeline_->setMaxDuration((qint64)maxTimeSpin_->value() * 1000000);
+}
+
+void ReplayDock::saveLimits()
+{
+	config_t *config = obs_frontend_get_profile_config();
+	if (!config)
+		return;
+
+	const int value = maxTimeSpin_->value();
+	if (config_get_int(config, "obs-replay-pro", "max_time_sec") == value)
+		return;
+
+	/* Stored in the OBS profile so the duration follows the active profile,
+	 * just like the native replay buffer settings. */
+	config_set_int(config, "obs-replay-pro", "max_time_sec", value);
+	config_save_safe(config, "tmp", nullptr);
+}
+
 void ReplayDock::applyLimits()
 {
+	saveLimits();
+
 	ensureOutput();
 	if (!output_)
 		return;
