@@ -31,7 +31,7 @@
 
 struct replay_buffer_decoder {
 	AVCodecContext *decoder;
-	SwsContext *scaler;
+	struct SwsContext *scaler;
 	/* Device kept for the whole playback session; NULL while decoding on the
 	 * CPU. hw_format is the pixel format the decoder produces on it. */
 	AVBufferRef *hw_device;
@@ -458,7 +458,7 @@ static bool decoder_scale_frame(struct replay_buffer_decoder *decoder, const AVF
 		return false;
 	}
 
-	SwsContext *scaler = sws_getCachedContext(decoder->scaler, frame->width, frame->height,
+	struct SwsContext *scaler = sws_getCachedContext(decoder->scaler, frame->width, frame->height,
 						  (enum AVPixelFormat)frame->format, width, height, AV_PIX_FMT_RGBA,
 						  SWS_BILINEAR, NULL, NULL, NULL);
 	if (!scaler) {

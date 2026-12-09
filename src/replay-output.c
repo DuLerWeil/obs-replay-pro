@@ -58,6 +58,8 @@ static inline void replay_clear(struct ffmpeg_muxer *stream)
 	}
 }
 
+static void replay_clear_export_jobs(struct ffmpeg_muxer *stream);
+
 static void ffmpeg_mux_destroy(void *data)
 {
 	struct ffmpeg_muxer *stream = data;
