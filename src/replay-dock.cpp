@@ -618,7 +618,7 @@ void ReplayDock::buildUi()
 	panelToggleButton_ = new QToolButton(preview_);
 	panelToggleButton_->setObjectName("FloatButton");
 	panelToggleButton_->setFixedSize(26, 26);
-	panelToggleButton_->setIconSize(QSize(14, 14));
+	panelToggleButton_->setIconSize(QSize(16, 16));
 	panelToggleButton_->setCursor(Qt::PointingHandCursor);
 	panelToggleButton_->setFocusPolicy(Qt::NoFocus);
 	panelToggleButton_->setToolTip(T("ReplayPro.ToggleSelections"));
@@ -639,7 +639,9 @@ void ReplayDock::buildUi()
 		auto *button = new QToolButton(parent);
 		button->setObjectName(size >= 32 ? "PlayButton" : "TransportButton");
 		button->setFixedSize(size, size);
-		button->setIconSize(QSize(size >= 32 ? 16 : 14, size >= 32 ? 16 : 14));
+		/* The artwork is authored on a 16px grid; rendering it at exactly that
+		 * size keeps the outlines crisp instead of resampling them down. */
+		button->setIconSize(QSize(16, 16));
 		button->setIcon(replayIcon(icon));
 		button->setCursor(Qt::PointingHandCursor);
 		button->setFocusPolicy(Qt::NoFocus);
