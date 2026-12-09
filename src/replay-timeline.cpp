@@ -10,6 +10,7 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 
@@ -379,7 +380,9 @@ void ReplayTimeline::updateLiveSelection()
 		return;
 	}
 
-	const qint64 now = (qint64)(os_gettime_ns() / 1000000);
+	const qint64 now = std::chrono::duration_cast<std::chrono::milliseconds>(
+				   std::chrono::steady_clock::now().time_since_epoch())
+				   .count();
 	if (now - lastLiveEmitMs_ >= 250) {
 		lastLiveEmitMs_ = now;
 		notifySelectionChanged();
