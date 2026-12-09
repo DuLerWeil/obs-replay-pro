@@ -1134,11 +1134,9 @@ void ReplayDock::updateControls()
 	if (playheadLabel_) {
 		if (bufferEnd_ > bufferStart_) {
 			const qint64 offset = qMax<qint64>(0, playhead_ - bufferStart_);
-			playheadLabel_->setText(QStringLiteral("%1 / %2")
-							.arg(formatDuration(offset),
-							     formatDuration(bufferEnd_ - bufferStart_)));
+			playheadLabel_->setText(formatDuration(offset));
 		} else {
-			playheadLabel_->setText(QStringLiteral("--:--.--- / --:--.---"));
+			playheadLabel_->setText(QStringLiteral("--:--.---"));
 		}
 	}
 
