@@ -6,6 +6,7 @@
 !/build-aux
 !/cmake
 !/data
+!/res
 !/src
 !.clang-format
 !.gersemirc

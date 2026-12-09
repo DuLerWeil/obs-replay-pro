@@ -70,6 +70,7 @@ if(ENABLE_FRONTEND_API AND ENABLE_QT)
       src/replay-dock.h
       src/replay-timeline.cpp
       src/replay-timeline.hpp
+      res/replay-icons.qrc
   )
 endif()
 

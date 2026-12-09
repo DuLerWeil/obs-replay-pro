@@ -9,9 +9,10 @@
 #include <util/platform.h>
 
 #include <QDir>
-#include <QFont>
+#include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QImage>
 #include <QLabel>
 #include <QLinearGradient>
@@ -92,13 +93,12 @@ QString formatDuration(qint64 usec)
 	return QString("%1:%2.%3").arg(min, 2, 10, zero).arg(sec, 2, 10, zero).arg(ms, 3, 10, zero);
 }
 
-QString formatBytes(qint64 bytes)
+/* The replay panel's own artwork, packed with the plugin, so the transport and
+ * save actions look like the panel this dock extends. */
+QIcon replayIcon(const char *name)
 {
-	if (bytes < 0)
-		bytes = 0;
-
-	const double mb = (double)bytes / (1024.0 * 1024.0);
-	return QString::number(mb, 'f', 1) + " MB";
+	const QString theme = obs_frontend_is_theme_dark() ? QStringLiteral("dark") : QStringLiteral("light");
+	return QIcon(QStringLiteral(":/replay-pro/icons/%1/%2.svg").arg(theme, QString::fromUtf8(name)));
 }
 
 QString exportErrorText(int error)
@@ -228,6 +228,9 @@ public:
 
 	void toggleBuffer();
 
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
 	void buildUi();
 	void ensureOutput();
@@ -236,6 +239,7 @@ private:
 	void loadDockState();
 	void saveDockState();
 	void setPanelCollapsed(bool collapsed);
+	void positionFloatingControls();
 	void togglePlayback();
 	void stopPlayback();
 
@@ -246,6 +250,7 @@ private:
 	void advancePlayback();
 	void requestPreview(qint64 usec);
 	void seekTo(qint64 usec);
+	void alignSelectionToPlayhead(qint64 usec);
 	void exportSelections(int mode);
 	void exportAll();
 	void exportRanges(const std::vector<int64_t> &ranges, int mode);
@@ -258,20 +263,18 @@ private:
 
 	ReplayPreview *preview_ = nullptr;
 	ReplayTimeline *timeline_ = nullptr;
-	QLabel *statusLabel_ = nullptr;
-	QLabel *playheadLabel_ = nullptr;
 	QLabel *selectionTitle_ = nullptr;
 	QLabel *exportStatusLabel_ = nullptr;
-	QPushButton *panelToggleButton_ = nullptr;
+	QToolButton *panelToggleButton_ = nullptr;
 	QFrame *selectionPanel_ = nullptr;
 	QToolButton *powerButton_ = nullptr;
 	QToolButton *playButton_ = nullptr;
 	QToolButton *prevKeyframeButton_ = nullptr;
 	QToolButton *nextKeyframeButton_ = nullptr;
 	QPushButton *clearButton_ = nullptr;
-	QPushButton *exportSeparateButton_ = nullptr;
-	QPushButton *exportMergeButton_ = nullptr;
-	QPushButton *exportAllButton_ = nullptr;
+	QToolButton *exportSeparateButton_ = nullptr;
+	QToolButton *exportMergeButton_ = nullptr;
+	QToolButton *exportAllButton_ = nullptr;
 	QListWidget *selectionList_ = nullptr;
 	QTimer *timer_ = nullptr;
 
@@ -291,7 +294,6 @@ private:
 	qint64 lastPreviewRequestMs_ = 0;
 	qint64 bufferStart_ = 0;
 	qint64 bufferEnd_ = 0;
-	qint64 bufferBytes_ = 0;
 	qint64 playhead_ = 0;
 
 	qint64 playStartUsec_ = 0;
@@ -359,10 +361,6 @@ void ReplayDock::buildUi()
 			color: rgba(255, 255, 255, 105);
 			font-size: 11px;
 		}
-		QLabel#TimeLabel {
-			color: rgba(255, 255, 255, 200);
-			font-size: 12px;
-		}
 		QFrame#Card {
 			background: rgba(255, 255, 255, 9);
 			border: 1px solid rgba(255, 255, 255, 18);
@@ -387,6 +385,19 @@ void ReplayDock::buildUi()
 			border-color: rgba(255, 255, 255, 13);
 			color: rgba(255, 255, 255, 71);
 		}
+		QToolButton#FloatButton {
+			background: rgba(0, 0, 0, 115);
+			border: 1px solid rgba(255, 255, 255, 46);
+			border-radius: 13px;
+		}
+		QToolButton#FloatButton:hover {
+			background: rgba(0, 0, 0, 165);
+			border-color: rgba(255, 255, 255, 105);
+		}
+		QToolButton#FloatButton:pressed {
+			background: rgba(242, 121, 61, 115);
+			border-color: rgba(242, 121, 61, 175);
+		}
 		QToolButton#PowerLight {
 			background: #ff453a;
 			border: 2px solid rgba(255, 255, 255, 26);
@@ -401,25 +412,6 @@ void ReplayDock::buildUi()
 		}
 		QToolButton#PowerLight[active="true"]:hover {
 			border-color: rgba(50, 215, 75, 180);
-		}
-		QPushButton#PrimaryButton {
-			background: #f2793d;
-			border: 1px solid #f2793d;
-			color: #ffffff;
-			font-weight: 600;
-		}
-		QPushButton#PrimaryButton:hover {
-			background: #ff8a4d;
-			border-color: #ff8a4d;
-		}
-		QPushButton#PrimaryButton:pressed {
-			background: #da6a32;
-			border-color: #da6a32;
-		}
-		QPushButton#PrimaryButton:disabled {
-			background: rgba(242, 121, 61, 64);
-			border-color: transparent;
-			color: rgba(255, 255, 255, 115);
 		}
 		QPushButton#LinkButton {
 			background: transparent;
@@ -467,17 +459,6 @@ void ReplayDock::buildUi()
 			background: rgba(255, 255, 255, 10);
 			border-color: rgba(255, 255, 255, 13);
 		}
-		QSpinBox {
-			background: rgba(0, 0, 0, 64);
-			border: 1px solid rgba(255, 255, 255, 26);
-			border-radius: 7px;
-			padding: 4px 6px;
-			color: #e9e9ec;
-			font-size: 12px;
-		}
-		QSpinBox:focus {
-			border-color: rgba(242, 121, 61, 140);
-		}
 		QListWidget {
 			background: transparent;
 			border: none;
@@ -514,43 +495,37 @@ void ReplayDock::buildUi()
 	root->setContentsMargins(14, 12, 14, 12);
 	root->setSpacing(10);
 
-	/* Header: the power light doubles as the start/stop switch, the status text
-	 * only reports whether the buffer runs, and the toggle shows/hides the
-	 * selections panel on the right. */
-	auto *headerRow = new QHBoxLayout();
-	headerRow->setSpacing(8);
-
-	powerButton_ = new QToolButton(this);
-	powerButton_->setObjectName("PowerLight");
-	powerButton_->setFixedSize(18, 18);
-	powerButton_->setCursor(Qt::PointingHandCursor);
-	powerButton_->setFocusPolicy(Qt::NoFocus);
-	headerRow->addWidget(powerButton_);
-
-	statusLabel_ = new QLabel(this);
-	statusLabel_->setObjectName("Muted");
-	statusLabel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-	headerRow->addWidget(statusLabel_, 1);
-
-	panelToggleButton_ = new QPushButton(this);
-	panelToggleButton_->setObjectName("LinkButton");
-	panelToggleButton_->setCursor(Qt::PointingHandCursor);
-	panelToggleButton_->setToolTip(T("ReplayPro.ToggleSelections"));
-	headerRow->addWidget(panelToggleButton_);
-	root->addLayout(headerRow);
-
-	/* Preview on the left, selections panel on the right. */
+	/* Preview on the left, selections panel on the right. The power light and the
+	 * panel toggle float over the top corners of the picture instead of taking a
+	 * row of their own. */
 	auto *bodyRow = new QHBoxLayout();
 	bodyRow->setSpacing(10);
 
 	preview_ = new ReplayPreview(this);
 	preview_->setMinimumHeight(160);
 	preview_->setMinimumWidth(220);
+	preview_->installEventFilter(this);
 	bodyRow->addWidget(preview_, 1);
 	root->addLayout(bodyRow, 1);
 
+	powerButton_ = new QToolButton(preview_);
+	powerButton_->setObjectName("PowerLight");
+	powerButton_->setFixedSize(18, 18);
+	powerButton_->setCursor(Qt::PointingHandCursor);
+	powerButton_->setFocusPolicy(Qt::NoFocus);
+	powerButton_->raise();
+
+	panelToggleButton_ = new QToolButton(preview_);
+	panelToggleButton_->setObjectName("FloatButton");
+	panelToggleButton_->setFixedSize(26, 26);
+	panelToggleButton_->setIconSize(QSize(14, 14));
+	panelToggleButton_->setCursor(Qt::PointingHandCursor);
+	panelToggleButton_->setFocusPolicy(Qt::NoFocus);
+	panelToggleButton_->setToolTip(T("ReplayPro.ToggleSelections"));
+	panelToggleButton_->raise();
+
 	/* Timeline card: the axis keeps its ruler and markers, while the transport
-	 * controls sit centred right underneath it. */
+	 * and the three save actions share one compact icon row underneath it. */
 	auto *timelineCard = new QFrame(this);
 	timelineCard->setObjectName("Card");
 	auto *timelineLayout = new QVBoxLayout(timelineCard);
@@ -561,36 +536,31 @@ void ReplayDock::buildUi()
 	timelineLayout->addWidget(timeline_);
 
 	auto *timelineControls = new QHBoxLayout();
-	timelineControls->setSpacing(12);
+	timelineControls->setSpacing(6);
 	timelineControls->addStretch(1);
 
-	prevKeyframeButton_ = new QToolButton(timelineCard);
-	prevKeyframeButton_->setObjectName("TransportButton");
-	prevKeyframeButton_->setFixedSize(28, 28);
-	prevKeyframeButton_->setIconSize(QSize(14, 14));
-	prevKeyframeButton_->setIcon(style()->standardIcon(QStyle::SP_MediaSkipBackward));
-	prevKeyframeButton_->setCursor(Qt::PointingHandCursor);
-	prevKeyframeButton_->setFocusPolicy(Qt::NoFocus);
-	prevKeyframeButton_->setToolTip(T("ReplayPro.PrevKeyframe"));
-	timelineControls->addWidget(prevKeyframeButton_);
+	auto addIconButton = [&](const char *icon, const QString &tip, int size) {
+		auto *button = new QToolButton(timelineCard);
+		button->setObjectName(size >= 32 ? "PlayButton" : "TransportButton");
+		button->setFixedSize(size, size);
+		button->setIconSize(QSize(size >= 32 ? 16 : 14, size >= 32 ? 16 : 14));
+		button->setIcon(replayIcon(icon));
+		button->setCursor(Qt::PointingHandCursor);
+		button->setFocusPolicy(Qt::NoFocus);
+		button->setToolTip(tip);
+		timelineControls->addWidget(button);
+		return button;
+	};
 
-	playButton_ = new QToolButton(timelineCard);
-	playButton_->setObjectName("PlayButton");
-	playButton_->setFixedSize(34, 34);
-	playButton_->setIconSize(QSize(16, 16));
-	playButton_->setCursor(Qt::PointingHandCursor);
-	playButton_->setFocusPolicy(Qt::NoFocus);
-	timelineControls->addWidget(playButton_);
+	prevKeyframeButton_ = addIconButton("media_previous", T("ReplayPro.PrevKeyframe"), 28);
+	playButton_ = addIconButton("media_play", T("ReplayPro.Play"), 34);
+	nextKeyframeButton_ = addIconButton("media_next", T("ReplayPro.NextKeyframe"), 28);
 
-	nextKeyframeButton_ = new QToolButton(timelineCard);
-	nextKeyframeButton_->setObjectName("TransportButton");
-	nextKeyframeButton_->setFixedSize(28, 28);
-	nextKeyframeButton_->setIconSize(QSize(14, 14));
-	nextKeyframeButton_->setIcon(style()->standardIcon(QStyle::SP_MediaSkipForward));
-	nextKeyframeButton_->setCursor(Qt::PointingHandCursor);
-	nextKeyframeButton_->setFocusPolicy(Qt::NoFocus);
-	nextKeyframeButton_->setToolTip(T("ReplayPro.NextKeyframe"));
-	timelineControls->addWidget(nextKeyframeButton_);
+	timelineControls->addSpacing(8);
+
+	exportSeparateButton_ = addIconButton("replay-save-selection", T("ReplayPro.ExportSeparate"), 28);
+	exportMergeButton_ = addIconButton("replay-save-merge", T("ReplayPro.ExportMerge"), 28);
+	exportAllButton_ = addIconButton("replay-save-all", T("ReplayPro.ExportAll"), 28);
 
 	timelineControls->addStretch(1);
 	timelineLayout->addLayout(timelineControls);
@@ -621,27 +591,13 @@ void ReplayDock::buildUi()
 		rebuildSelectionList();
 		updateControls();
 	});
-
-	/* Playhead clock; the cache duration follows the native replay buffer. */
-	auto *transportRow = new QHBoxLayout();
-	transportRow->setSpacing(8);
-
-	playheadLabel_ = new QLabel(this);
-	playheadLabel_->setObjectName("TimeLabel");
-	QFont clockFont = playheadLabel_->font();
-	clockFont.setStyleHint(QFont::TypeWriter);
-	clockFont.setFamilies({"Consolas", "Cascadia Mono", "SF Mono", "Menlo", "DejaVu Sans Mono", "monospace"});
-	playheadLabel_->setFont(clockFont);
-	transportRow->addWidget(playheadLabel_);
-
-	transportRow->addStretch(1);
-	root->addLayout(transportRow);
+	timeline_->setOnMarkerDoubleClicked([this](qint64 usec) { alignSelectionToPlayhead(usec); });
 
 	connect(powerButton_, &QToolButton::clicked, this, [this]() { toggleBuffer(); });
 	connect(playButton_, &QToolButton::clicked, this, [this]() { togglePlayback(); });
 	connect(prevKeyframeButton_, &QToolButton::clicked, this, [this]() { seekToKeyframe(false); });
 	connect(nextKeyframeButton_, &QToolButton::clicked, this, [this]() { seekToKeyframe(true); });
-	connect(panelToggleButton_, &QPushButton::clicked, this, [this]() {
+	connect(panelToggleButton_, &QToolButton::clicked, this, [this]() {
 		setPanelCollapsed(!panelCollapsed_);
 		saveDockState();
 	});
@@ -685,28 +641,16 @@ void ReplayDock::buildUi()
 	exportStatusLabel_->setWordWrap(true);
 	selectionLayout->addWidget(exportStatusLabel_);
 
-	exportSeparateButton_ = new QPushButton(T("ReplayPro.ExportSeparate"), selectionPanel_);
-	exportSeparateButton_->setCursor(Qt::PointingHandCursor);
-	selectionLayout->addWidget(exportSeparateButton_);
-
-	exportMergeButton_ = new QPushButton(T("ReplayPro.ExportMerge"), selectionPanel_);
-	exportMergeButton_->setObjectName("PrimaryButton");
-	exportMergeButton_->setCursor(Qt::PointingHandCursor);
-	selectionLayout->addWidget(exportMergeButton_);
-
-	exportAllButton_ = new QPushButton(T("ReplayPro.ExportAll"), selectionPanel_);
-	exportAllButton_->setCursor(Qt::PointingHandCursor);
-	selectionLayout->addWidget(exportAllButton_);
-
 	bodyRow->addWidget(selectionPanel_);
 
-	connect(exportSeparateButton_, &QPushButton::clicked, this,
+	connect(exportSeparateButton_, &QToolButton::clicked, this,
 		[this]() { exportSelections(REPLAY_EXPORT_MODE_SEPARATE); });
-	connect(exportMergeButton_, &QPushButton::clicked, this,
+	connect(exportMergeButton_, &QToolButton::clicked, this,
 		[this]() { exportSelections(REPLAY_EXPORT_MODE_MERGE); });
-	connect(exportAllButton_, &QPushButton::clicked, this, [this]() { exportAll(); });
+	connect(exportAllButton_, &QToolButton::clicked, this, [this]() { exportAll(); });
 
 	setPanelCollapsed(false);
+	positionFloatingControls();
 	updateControls();
 	refreshBufferState();
 }
@@ -1008,11 +952,53 @@ void ReplayDock::setPanelCollapsed(bool collapsed)
 	if (selectionPanel_)
 		selectionPanel_->setVisible(!collapsed);
 
-	if (panelToggleButton_) {
-		const QString title = T("ReplayPro.Selections");
-		panelToggleButton_->setText(collapsed ? title + QStringLiteral(" \u203A")
-						      : QStringLiteral("\u2039 ") + title);
-	}
+	if (panelToggleButton_)
+		panelToggleButton_->setIcon(replayIcon(collapsed ? "down" : "up"));
+}
+
+/* Keeps the floating controls glued to the picture's top corners, including when
+ * the selections panel is collapsed or the dock is resized. */
+void ReplayDock::positionFloatingControls()
+{
+	if (!preview_)
+		return;
+
+	constexpr int kInset = 10;
+
+	if (powerButton_)
+		powerButton_->move(kInset, kInset);
+	if (panelToggleButton_)
+		panelToggleButton_->move(preview_->width() - kInset - panelToggleButton_->width(), kInset);
+}
+
+bool ReplayDock::eventFilter(QObject *watched, QEvent *event)
+{
+	if (watched == preview_ && event->type() == QEvent::Resize)
+		positionFloatingControls();
+
+	return QWidget::eventFilter(watched, event);
+}
+
+/* Double clicking the playhead marker snaps the nearest end of the last
+ * selection to the keyframe the playhead sits on, like the replay panel. */
+void ReplayDock::alignSelectionToPlayhead(qint64 usec)
+{
+	if (!output_ || !bufferActive_)
+		return;
+
+	uint8_t stack[512];
+	calldata_t cd;
+	calldata_init_fixed(&cd, stack, sizeof(stack));
+	calldata_set_int(&cd, "time_usec", usec);
+	proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_FIND_KEYFRAME, &cd);
+	const long long ordinal = calldata_int(&cd, "ordinal");
+	const qint64 dts = (qint64)calldata_int(&cd, "dts_usec");
+	calldata_free(&cd);
+
+	if (ordinal == REPLAY_INVALID_ORDINAL)
+		return;
+
+	timeline_->moveSelectionEndpoint(dts);
 }
 
 void ReplayDock::loadDockState()
@@ -1130,7 +1116,6 @@ void ReplayDock::refreshBufferState()
 			followPlayhead_ = true;
 			bufferStart_ = 0;
 			bufferEnd_ = 0;
-			bufferBytes_ = 0;
 			playhead_ = 0;
 			timeline_->setRange(0, 0);
 			timeline_->setMaxDuration((qint64)maxTimeSec_ * 1000000);
@@ -1146,7 +1131,6 @@ void ReplayDock::refreshBufferState()
 			previewPending_ = false;
 			bufferStart_ = 0;
 			bufferEnd_ = 0;
-			bufferBytes_ = 0;
 			playhead_ = 0;
 			timeline_->setRange(0, 0);
 			timeline_->setPlayhead(0);
@@ -1160,7 +1144,6 @@ void ReplayDock::refreshBufferState()
 
 	if (!active) {
 		timeline_->setMaxDuration((qint64)maxTimeSec_ * 1000000);
-		statusLabel_->setText(T("ReplayPro.Inactive"));
 		return;
 	}
 
@@ -1172,7 +1155,6 @@ void ReplayDock::refreshBufferState()
 	const qint64 start = (qint64)calldata_int(&cd, "start_time_usec");
 	const qint64 end = (qint64)calldata_int(&cd, "end_time_usec");
 	const qint64 maxTime = (qint64)calldata_int(&cd, "max_time_usec");
-	bufferBytes_ = (qint64)calldata_int(&cd, "bytes");
 	calldata_free(&cd);
 
 	/* The axis length comes from the buffer's configured duration, not from how
@@ -1195,13 +1177,6 @@ void ReplayDock::refreshBufferState()
 	} else {
 		timeline_->setRange(0, 0);
 	}
-
-	/* The running time is intentionally left out; the text only tells the state
-	 * and the memory the buffer currently holds. */
-	const QString text = QStringLiteral("%1 %2 %3")
-				     .arg(T("ReplayPro.Active"), QStringLiteral("\u00B7"), formatBytes(bufferBytes_));
-	if (statusLabel_->text() != text)
-		statusLabel_->setText(text);
 }
 
 void ReplayDock::pollExportStatus()
@@ -1467,15 +1442,6 @@ void ReplayDock::rebuildSelectionList()
 
 void ReplayDock::updateControls()
 {
-	if (playheadLabel_) {
-		if (bufferEnd_ > bufferStart_) {
-			const qint64 offset = qMax<qint64>(0, playhead_ - bufferStart_);
-			playheadLabel_->setText(formatDuration(offset));
-		} else {
-			playheadLabel_->setText(QStringLiteral("--:--.---"));
-		}
-	}
-
 	if (powerButton_) {
 		const QString tip = bufferActive_ ? T("ReplayPro.Stop") : T("ReplayPro.Start");
 		if (powerButton_->toolTip() != tip)
@@ -1489,8 +1455,7 @@ void ReplayDock::updateControls()
 	if (playButton_) {
 		const QString tip = playing_ ? T("ReplayPro.Pause") : T("ReplayPro.Play");
 		if (playButton_->toolTip() != tip) {
-			playButton_->setIcon(style()->standardIcon(playing_ ? QStyle::SP_MediaPause
-									    : QStyle::SP_MediaPlay));
+			playButton_->setIcon(replayIcon(playing_ ? "media_pause" : "media_play"));
 			playButton_->setToolTip(tip);
 		}
 		playButton_->setEnabled(bufferActive_ && bufferEnd_ > bufferStart_);

@@ -15,8 +15,8 @@ struct ReplaySelection {
 
 /* Interactive timeline used by the replay dock. It draws the configured cache
  * window with a ruler anchored on the live edge, the playhead and every
- * selection. Dragging seeks, Shift+drag adds a selection and the wheel zooms,
- * matching the replay panel's timeline. */
+ * selection. Dragging seeks, Shift+drag shapes a selection and the wheel zooms,
+ * following the gesture model of the replay panel's timeline. */
 class ReplayTimeline : public QWidget {
 public:
 	explicit ReplayTimeline(QWidget *parent = nullptr);
@@ -31,10 +31,17 @@ public:
 	const QVector<ReplaySelection> &selections() const { return selections_; }
 	void setSelections(const QVector<ReplaySelection> &selections);
 	void clearSelections();
+	/* Snaps the nearest end of the last selection to the given time, the way a
+	 * double click on the playhead marker works in the replay panel. */
+	void moveSelectionEndpoint(qint64 usec);
 
 	void setOnSelectionsChanged(std::function<void()> callback) { onSelectionsChanged_ = std::move(callback); }
 	void setOnPlayheadChanged(std::function<void(qint64)> callback) { onPlayheadChanged_ = std::move(callback); }
 	void setOnGoLive(std::function<void()> callback) { onGoLive_ = std::move(callback); }
+	void setOnMarkerDoubleClicked(std::function<void(qint64)> callback)
+	{
+		onMarkerDoubleClicked_ = std::move(callback);
+	}
 
 	QSize sizeHint() const override;
 
@@ -64,8 +71,11 @@ private:
 	qint64 rawTimeAtPosition(int x) const;
 	qint64 timeAtPosition(int x) const;
 	int positionAtTime(qint64 usec) const;
-	void addSelection(qint64 startUsec, qint64 endUsec);
-	bool removeSelectionContaining(qint64 usec);
+	bool playheadHit(const QPoint &pos) const;
+	void notifySelectionChanged();
+	void notifyPlayheadChanged();
+	void updateLiveSelection();
+	void trimLastSelection();
 
 	qint64 rangeStart_ = 0;
 	qint64 rangeEnd_ = 0;
@@ -75,15 +85,18 @@ private:
 	qint64 axisEnd_ = 0;
 	QVector<ReplaySelection> selections_;
 
-	int dragStartX_ = -1;
-	int dragCurrentX_ = -1;
 	int hoverIndex_ = -1;
 	bool scrubbing_ = false;
 	bool draggingSelection_ = false;
+	bool selectionFollowsLive_ = false;
+	bool pressHitMarker_ = false;
+	qint64 dragAnchor_ = 0;
 	qint64 positionBeforePress_ = 0;
 	bool positionPressMoved_ = false;
+	qint64 lastLiveEmitMs_ = 0;
 
 	std::function<void()> onSelectionsChanged_;
 	std::function<void(qint64)> onPlayheadChanged_;
 	std::function<void()> onGoLive_;
+	std::function<void(qint64)> onMarkerDoubleClicked_;
 };

@@ -144,6 +144,13 @@ void ReplayTimeline::setRange(qint64 startUsec, qint64 endUsec)
 	rangeStart_ = startUsec;
 	rangeEnd_ = endUsec;
 	clampZoom();
+
+	/* A selection that ends at "now" keeps ending at "now": the buffer rolled
+	 * forward, so the right side has to move with it. */
+	if (selectionFollowsLive_ && !selections_.isEmpty()) {
+		updateLiveSelection();
+	}
+
 	update();
 }
 
@@ -196,6 +203,7 @@ void ReplayTimeline::setSelections(const QVector<ReplaySelection> &selections)
 
 void ReplayTimeline::clearSelections()
 {
+	selectionFollowsLive_ = false;
 	if (selections_.isEmpty()) {
 		return;
 	}
@@ -203,9 +211,7 @@ void ReplayTimeline::clearSelections()
 	selections_.clear();
 	hoverIndex_ = -1;
 	update();
-	if (onSelectionsChanged_) {
-		onSelectionsChanged_();
-	}
+	notifySelectionChanged();
 }
 
 qint64 ReplayTimeline::fullAxisSpan() const
@@ -353,40 +359,120 @@ void ReplayTimeline::drawRuler(QPainter &painter, int left, int width, int axisL
 	}
 }
 
-void ReplayTimeline::addSelection(qint64 startUsec, qint64 endUsec)
+/* Refreshes the end of a selection that follows the live edge. The dock only
+ * needs to rebuild its list a few times a second, so the notification is
+ * throttled while the end itself moves on every buffer tick. */
+void ReplayTimeline::updateLiveSelection()
 {
-	if (endUsec < startUsec) {
-		std::swap(startUsec, endUsec);
-	}
-
-	startUsec = std::max(startUsec, rangeStart_);
-	endUsec = std::min(endUsec, rangeEnd_);
-	if (endUsec - startUsec < kMinSelectionUsec) {
+	if (rangeEnd_ <= rangeStart_) {
 		return;
 	}
 
-	selections_.append(ReplaySelection{startUsec, endUsec});
+	ReplaySelection &selection = selections_.last();
+	selection.endUsec = rangeEnd_;
+	selection.startUsec = std::clamp(selection.startUsec, rangeStart_, rangeEnd_);
+
+	if (selection.endUsec - selection.startUsec < kMinSelectionUsec) {
+		selections_.removeLast();
+		selectionFollowsLive_ = false;
+		notifySelectionChanged();
+		return;
+	}
+
+	const qint64 now = (qint64)(os_gettime_ns() / 1000000);
+	if (now - lastLiveEmitMs_ >= 250) {
+		lastLiveEmitMs_ = now;
+		notifySelectionChanged();
+	}
+}
+
+/* Drops a zero-length selection left behind by a click without a drag. */
+void ReplayTimeline::trimLastSelection()
+{
+	if (selections_.isEmpty()) {
+		return;
+	}
+
+	const ReplaySelection &selection = selections_.last();
+	if (selection.endUsec - selection.startUsec < kMinSelectionUsec)
+		selections_.removeLast();
+}
+
+void ReplayTimeline::moveSelectionEndpoint(qint64 usec)
+{
+	const qint64 time = std::clamp(usec, rangeStart_, rangeEnd_);
+
+	if (selections_.isEmpty()) {
+		/* No clip yet: the marker is the start and the end stays at the live
+		 * edge, so the clip keeps growing instead of ending here. */
+		if (rangeEnd_ - time < kMinSelectionUsec) {
+			return;
+		}
+
+		selections_.append(ReplaySelection{time, rangeEnd_});
+		selectionFollowsLive_ = true;
+		update();
+		notifySelectionChanged();
+		return;
+	}
+
+	/* Grab whichever end of the last selection the playhead is closer to. */
+	ReplaySelection &selection = selections_.last();
+	const qint64 end = selectionFollowsLive_ ? rangeEnd_ : selection.endUsec;
+	const qint64 toStart = std::llabs(time - selection.startUsec);
+	const qint64 toEnd = std::llabs(time - end);
+
+	if (toStart <= toEnd) {
+		if (end - time < kMinSelectionUsec) {
+			return;
+		}
+
+		selection.startUsec = time;
+		selection.endUsec = end;
+	} else {
+		if (time - selection.startUsec < kMinSelectionUsec) {
+			return;
+		}
+
+		selection.endUsec = time;
+		/* An explicitly placed end stops following the buffer. */
+		selectionFollowsLive_ = false;
+	}
+
 	update();
+	notifySelectionChanged();
+}
+
+void ReplayTimeline::notifySelectionChanged()
+{
 	if (onSelectionsChanged_) {
 		onSelectionsChanged_();
 	}
 }
 
-bool ReplayTimeline::removeSelectionContaining(qint64 usec)
+void ReplayTimeline::notifyPlayheadChanged()
 {
-	for (int i = 0; i < selections_.size(); ++i) {
-		if (usec >= selections_[i].startUsec && usec <= selections_[i].endUsec) {
-			selections_.removeAt(i);
-			hoverIndex_ = -1;
-			update();
-			if (onSelectionsChanged_) {
-				onSelectionsChanged_();
-			}
-			return true;
-		}
+	if (onPlayheadChanged_) {
+		onPlayheadChanged_(playhead_);
+	}
+}
+
+bool ReplayTimeline::playheadHit(const QPoint &pos) const
+{
+	if (rangeEnd_ <= rangeStart_) {
+		return false;
 	}
 
-	return false;
+	const QRect groove = grooveRect();
+	const int markTop = groove.bottom() + 1;
+	const int markBottom = markTop + kMarkerHeight;
+	const int x = positionAtTime(playhead_);
+	constexpr int kHitPadding = 3;
+
+	/* The triangle plus a symmetric slop on both axes; outside this box a double
+	 * click belongs to the selection gestures. */
+	return std::abs(pos.x() - x) <= kMarkHalfWidth + kHitPadding && pos.y() >= markTop - kHitPadding &&
+	       pos.y() <= markBottom + kHitPadding;
 }
 
 void ReplayTimeline::paintEvent(QPaintEvent *event)
@@ -416,19 +502,6 @@ void ReplayTimeline::paintEvent(QPaintEvent *event)
 
 			QColor band = kAccent;
 			band.setAlpha(hovered ? 118 : 78);
-			painter.setPen(Qt::NoPen);
-			painter.setBrush(band);
-			painter.drawRect(
-				QRectF(left + 1, axis - kSelectionHeight / 2.0, std::max(1, right - left - 2), kSelectionHeight));
-		}
-
-		/* Shift+drag preview. */
-		if (draggingSelection_ && dragStartX_ >= 0 && dragCurrentX_ >= 0) {
-			const int left = std::min(dragStartX_, dragCurrentX_);
-			const int right = std::max(dragStartX_, dragCurrentX_);
-
-			QColor band = kAccent;
-			band.setAlpha(70);
 			painter.setPen(Qt::NoPen);
 			painter.setBrush(band);
 			painter.drawRect(
@@ -518,72 +591,101 @@ void ReplayTimeline::paintEvent(QPaintEvent *event)
 
 void ReplayTimeline::mousePressEvent(QMouseEvent *event)
 {
-	const QRect groove = grooveRect();
+	if (rangeEnd_ <= rangeStart_) {
+		QWidget::mousePressEvent(event);
+		return;
+	}
+
+	/* The right button belongs to the double-click gestures: swallow the press so
+	 * the following MouseButtonDblClick still arrives with both clicks intact and
+	 * without disturbing the playhead. */
 	if (event->button() == Qt::RightButton) {
+		positionPressMoved_ = false;
+		pressHitMarker_ = false;
 		event->accept();
 		return;
 	}
 
-	if (event->button() != Qt::LeftButton || rangeEnd_ <= rangeStart_) {
+	if (event->button() != Qt::LeftButton) {
+		QWidget::mousePressEvent(event);
 		return;
 	}
 
-	if (event->pos().x() < groove.left() || event->pos().x() > groove.left() + groove.width()) {
-		return;
-	}
-
-	const int x = std::clamp(event->pos().x(), groove.left(), groove.left() + groove.width());
 	hoverIndex_ = -1;
 	positionBeforePress_ = playhead_;
-	positionPressMoved_ = false;
+	positionPressMoved_ = true;
+	pressHitMarker_ = playheadHit(event->pos());
 
 	if (event->modifiers() & Qt::ShiftModifier) {
-		/* Shift+drag paints a new selection instead of moving the playhead. */
+		/* Shift drags a selection: reshape the one that still runs to the live
+		 * edge, otherwise start a fresh clip at this point. */
 		draggingSelection_ = true;
-		dragStartX_ = x;
-		dragCurrentX_ = x;
+		dragAnchor_ = timeAtPosition(event->pos().x());
+		positionPressMoved_ = false;
+
+		if (!(selectionFollowsLive_ && !selections_.isEmpty())) {
+			selections_.append(ReplaySelection{dragAnchor_, dragAnchor_});
+			selectionFollowsLive_ = false;
+		}
+
 		update();
 		return;
 	}
 
-	/* Dragging the axis scrubs, exactly like the replay panel's timeline. */
-	scrubbing_ = true;
-	positionPressMoved_ = true;
-	setPlayhead(timeAtPosition(x));
-	if (onPlayheadChanged_) {
-		onPlayheadChanged_(playhead_);
+	draggingSelection_ = false;
+
+	if (pressHitMarker_) {
+		/* Pressing the playhead itself never moves it; the press only exists so a
+		 * double click can act on the marker. */
+		positionPressMoved_ = false;
+		scrubbing_ = false;
+	} else {
+		scrubbing_ = true;
+		setPlayhead(timeAtPosition(event->pos().x()));
+		notifyPlayheadChanged();
 	}
+
+	update();
 }
 
 void ReplayTimeline::mouseMoveEvent(QMouseEvent *event)
 {
-	const QRect groove = grooveRect();
-	const int x = std::clamp(event->pos().x(), groove.left(), groove.left() + groove.width());
-
-	/* The release is lost when the buffer stops mid-drag and the dock hides, so
-	 * trust the button state rather than the last press. */
+	/* A lost release happens when the buffer stops mid-drag and the dock hides,
+	 * so trust the button state rather than the last press. */
 	if ((scrubbing_ || draggingSelection_) && !(event->buttons() & Qt::LeftButton)) {
 		scrubbing_ = false;
 		draggingSelection_ = false;
-		dragStartX_ = dragCurrentX_ = -1;
+		trimLastSelection();
 		update();
+		notifySelectionChanged();
 		return;
 	}
 
 	if (scrubbing_) {
-		setPlayhead(timeAtPosition(x));
-		if (onPlayheadChanged_) {
-			onPlayheadChanged_(playhead_);
-		}
+		setPlayhead(timeAtPosition(event->pos().x()));
+		notifyPlayheadChanged();
 		return;
 	}
 
 	if (draggingSelection_) {
-		dragCurrentX_ = x;
-		update();
+		if (!selections_.isEmpty()) {
+			const qint64 time = timeAtPosition(event->pos().x());
+			ReplaySelection &selection = selections_.last();
+
+			if (selectionFollowsLive_) {
+				selection.startUsec = std::min(time, rangeEnd_);
+				selection.endUsec = rangeEnd_;
+			} else {
+				selection.startUsec = std::min(dragAnchor_, time);
+				selection.endUsec = std::max(dragAnchor_, time);
+			}
+
+			update();
+		}
 		return;
 	}
 
+	const QRect groove = grooveRect();
 	const bool inside = event->pos().x() >= groove.left() && event->pos().x() <= groove.left() + groove.width();
 	int hover = -1;
 	if (inside && rangeEnd_ > rangeStart_) {
@@ -608,11 +710,14 @@ void ReplayTimeline::mouseMoveEvent(QMouseEvent *event)
 void ReplayTimeline::mouseReleaseEvent(QMouseEvent *event)
 {
 	if (event->button() != Qt::LeftButton) {
+		QWidget::mouseReleaseEvent(event);
 		return;
 	}
 
 	if (scrubbing_) {
 		scrubbing_ = false;
+		/* positionPressMoved_ stays set: a double click right after the click
+		 * still needs to know the playhead has to be restored. */
 		return;
 	}
 
@@ -621,16 +726,18 @@ void ReplayTimeline::mouseReleaseEvent(QMouseEvent *event)
 	}
 
 	draggingSelection_ = false;
-	const int startX = dragStartX_;
-	const int endX = dragCurrentX_;
-	dragStartX_ = dragCurrentX_ = -1;
-	update();
 
-	if (startX < 0 || endX < 0) {
-		return;
+	if (!selections_.isEmpty()) {
+		ReplaySelection &selection = selections_.last();
+		selection.startUsec = std::clamp(selection.startUsec, rangeStart_, rangeEnd_);
+		selection.endUsec = std::clamp(selection.endUsec, rangeStart_, rangeEnd_);
 	}
 
-	addSelection(timeAtPosition(startX), timeAtPosition(endX));
+	/* A Shift click without a drag leaves nothing behind. */
+	trimLastSelection();
+
+	update();
+	notifySelectionChanged();
 }
 
 void ReplayTimeline::mouseDoubleClickEvent(QMouseEvent *event)
@@ -642,20 +749,30 @@ void ReplayTimeline::mouseDoubleClickEvent(QMouseEvent *event)
 
 	const qint64 rawTime = rawTimeAtPosition(event->pos().x());
 
-	/* The first click of the pair has already seeked; a double click works on
-	 * the clip and must not drag the playhead along with it. */
+	/* The first click of the pair has already seeked; a double click works on the
+	 * clip and must not leave the playhead where the click happened. */
 	if (positionPressMoved_) {
 		positionPressMoved_ = false;
 		if (playhead_ != positionBeforePress_) {
 			setPlayhead(positionBeforePress_);
-			if (onPlayheadChanged_) {
-				onPlayheadChanged_(playhead_);
-			}
+			notifyPlayheadChanged();
 		}
 	}
 
+	const bool hitMarker = event->button() == Qt::LeftButton && (pressHitMarker_ || playheadHit(event->pos()));
+	pressHitMarker_ = false;
+
+	if (hitMarker) {
+		/* Snapping stays in the dock: it knows how to find the keyframe there. */
+		if (onMarkerDoubleClicked_) {
+			onMarkerDoubleClicked_(playhead_);
+		}
+		event->accept();
+		return;
+	}
+
 	/* The axis reserves room past "now": a double click there drives the live
-	 * edge instead of the selection. */
+	 * edge (left) or drops every selection (right). */
 	if (rawTime > rangeEnd_) {
 		if (event->button() == Qt::LeftButton) {
 			if (onGoLive_) {
@@ -671,15 +788,43 @@ void ReplayTimeline::mouseDoubleClickEvent(QMouseEvent *event)
 	const qint64 time = timeAtPosition(event->pos().x());
 
 	if (event->button() == Qt::LeftButton) {
-		/* A left double click starts a selection here and runs it to "now". */
-		if (rangeEnd_ - time >= kMinSelectionUsec) {
-			addSelection(time, rangeEnd_);
+		/* Start a clip here and let it run to the live edge. */
+		if (rangeEnd_ - time < kMinSelectionUsec) {
+			event->accept();
+			return;
 		}
+
+		selections_.append(ReplaySelection{time, rangeEnd_});
+		selectionFollowsLive_ = true;
 	} else if (event->button() == Qt::RightButton) {
-		/* A right double click removes the selection under the cursor. */
-		removeSelectionContaining(time);
+		/* End the last clip here, or start one from the buffer's beginning. */
+		qint64 start = rangeStart_;
+		if (!selections_.isEmpty()) {
+			const ReplaySelection &last = selections_.last();
+			if (last.endUsec - last.startUsec >= kMinSelectionUsec) {
+				start = last.startUsec;
+			}
+		}
+
+		if (time - start < kMinSelectionUsec) {
+			event->accept();
+			return;
+		}
+
+		if (selections_.isEmpty()) {
+			selections_.append(ReplaySelection{start, time});
+		} else {
+			selections_.last() = ReplaySelection{start, time};
+		}
+
+		selectionFollowsLive_ = false;
+	} else {
+		event->accept();
+		return;
 	}
 
+	update();
+	notifySelectionChanged();
 	event->accept();
 }
 

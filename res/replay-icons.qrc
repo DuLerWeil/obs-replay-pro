@@ -1,0 +1,23 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+    <qresource prefix="/replay-pro">
+        <file alias="icons/dark/media_play.svg">icons/dark/media_play.svg</file>
+        <file alias="icons/dark/media_pause.svg">icons/dark/media_pause.svg</file>
+        <file alias="icons/dark/media_previous.svg">icons/dark/media_previous.svg</file>
+        <file alias="icons/dark/media_next.svg">icons/dark/media_next.svg</file>
+        <file alias="icons/dark/up.svg">icons/dark/up.svg</file>
+        <file alias="icons/dark/down.svg">icons/dark/down.svg</file>
+        <file alias="icons/dark/replay-save-selection.svg">icons/dark/replay-save-selection.svg</file>
+        <file alias="icons/dark/replay-save-all.svg">icons/dark/replay-save-all.svg</file>
+        <file alias="icons/dark/replay-save-merge.svg">icons/dark/replay-save-merge.svg</file>
+        <file alias="icons/light/media_play.svg">icons/light/media_play.svg</file>
+        <file alias="icons/light/media_pause.svg">icons/light/media_pause.svg</file>
+        <file alias="icons/light/media_previous.svg">icons/light/media_previous.svg</file>
+        <file alias="icons/light/media_next.svg">icons/light/media_next.svg</file>
+        <file alias="icons/light/up.svg">icons/light/up.svg</file>
+        <file alias="icons/light/down.svg">icons/light/down.svg</file>
+        <file alias="icons/light/replay-save-selection.svg">icons/light/replay-save-selection.svg</file>
+        <file alias="icons/light/replay-save-all.svg">icons/light/replay-save-all.svg</file>
+        <file alias="icons/light/replay-save-merge.svg">icons/light/replay-save-merge.svg</file>
+    </qresource>
+</RCC>
