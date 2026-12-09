@@ -2,6 +2,7 @@
 
 #include <obs-module.h>
 
+#include <QApplication>
 #include <QEvent>
 #include <QFontMetrics>
 #include <QMouseEvent>
@@ -424,6 +425,42 @@ void ReplayTimeline::trimLastSelection()
 		selections_.removeLast();
 }
 
+void ReplayTimeline::setSelectionEndAt(int x)
+{
+	/* Past the live edge the right double click drops every selection, the same
+	 * gesture the double-click handler uses there. */
+	if (rawTimeAtPosition(x) > rangeEnd_) {
+		clearSelections();
+		return;
+	}
+
+	const qint64 time = timeAtPosition(x);
+
+	/* End the last clip here, or start one from the buffer's beginning when
+	 * there is no clip yet. */
+	qint64 start = rangeStart_;
+	if (!selections_.isEmpty()) {
+		const ReplaySelection &last = selections_.last();
+		if (last.endUsec - last.startUsec >= kMinSelectionUsec) {
+			start = last.startUsec;
+		}
+	}
+
+	if (time - start < kMinSelectionUsec) {
+		return;
+	}
+
+	if (selections_.isEmpty()) {
+		selections_.append(ReplaySelection{start, time});
+	} else {
+		selections_.last() = ReplaySelection{start, time};
+	}
+
+	selectionFollowsLive_ = false;
+	update();
+	notifySelectionChanged();
+}
+
 void ReplayTimeline::moveSelectionEndpoint(qint64 usec)
 {
 	const qint64 time = std::clamp(usec, rangeStart_, rangeEnd_);
@@ -617,12 +654,29 @@ void ReplayTimeline::paintEvent(QPaintEvent *event)
 
 void ReplayTimeline::mousePressEvent(QMouseEvent *event)
 {
-	/* The right button belongs to the double-click gestures: swallow the press so
-	 * the following MouseButtonDblClick still arrives with both clicks intact and
-	 * without disturbing the playhead. */
 	if (event->button() == Qt::RightButton) {
 		positionPressMoved_ = false;
 		pressHitMarker_ = false;
+
+		/* Not every platform delivers MouseButtonDblClick for the right button:
+		 * the Windows QPA maps WM_RBUTTONDBLCLK to a plain press, so the second
+		 * click of a right double click arrives as another MouseButtonPress.
+		 * Detect it here as well, otherwise ending a clip would never work. */
+		const QPoint pos = event->position().toPoint();
+		const qint64 nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+					     std::chrono::steady_clock::now().time_since_epoch())
+					     .count();
+		const bool doubleClick =
+			lastRightPressMs_ != 0 && nowMs - lastRightPressMs_ <= QApplication::doubleClickInterval() &&
+			(pos - lastRightPressPos_).manhattanLength() <= QApplication::startDragDistance();
+		lastRightPressMs_ = nowMs;
+		lastRightPressPos_ = pos;
+
+		if (doubleClick && rangeEnd_ > rangeStart_) {
+			lastRightPressMs_ = 0;
+			setSelectionEndAt(pos.x());
+		}
+
 		event->accept();
 		return;
 	}
@@ -837,35 +891,15 @@ void ReplayTimeline::mouseDoubleClickEvent(QMouseEvent *event)
 			selections_.append(ReplaySelection{time, rangeEnd_});
 		}
 		selectionFollowsLive_ = true;
+		update();
+		notifySelectionChanged();
 	} else if (event->button() == Qt::RightButton) {
-		/* End the last clip here, or start one from the buffer's beginning. */
-		qint64 start = rangeStart_;
-		if (!selections_.isEmpty()) {
-			const ReplaySelection &last = selections_.last();
-			if (last.endUsec - last.startUsec >= kMinSelectionUsec) {
-				start = last.startUsec;
-			}
-		}
-
-		if (time - start < kMinSelectionUsec) {
-			event->accept();
-			return;
-		}
-
-		if (selections_.isEmpty()) {
-			selections_.append(ReplaySelection{start, time});
-		} else {
-			selections_.last() = ReplaySelection{start, time};
-		}
-
-		selectionFollowsLive_ = false;
+		setSelectionEndAt(event->pos().x());
 	} else {
 		event->accept();
 		return;
 	}
 
-	update();
-	notifySelectionChanged();
 	event->accept();
 }
 

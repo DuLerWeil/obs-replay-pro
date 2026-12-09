@@ -76,6 +76,10 @@ private:
 	void notifyPlayheadChanged();
 	void updateLiveSelection();
 	void trimLastSelection();
+	/* Ends the clip under the cursor (or starts one from the buffer's beginning)
+	 * at the moment the given x maps to. Shared by the double-click event and the
+	 * press-based double-click detection. */
+	void setSelectionEndAt(int x);
 
 	qint64 rangeStart_ = 0;
 	qint64 rangeEnd_ = 0;
@@ -94,6 +98,8 @@ private:
 	qint64 positionBeforePress_ = 0;
 	bool positionPressMoved_ = false;
 	qint64 lastLiveEmitMs_ = 0;
+	qint64 lastRightPressMs_ = 0;
+	QPoint lastRightPressPos_;
 
 	std::function<void()> onSelectionsChanged_;
 	std::function<void(qint64)> onPlayheadChanged_;
