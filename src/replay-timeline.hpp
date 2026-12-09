@@ -28,13 +28,14 @@ public:
 	void setOnSelectionsChanged(std::function<void()> callback) { onSelectionsChanged_ = std::move(callback); }
 	void setOnPlayheadChanged(std::function<void(qint64)> callback) { onPlayheadChanged_ = std::move(callback); }
 
-	QSize sizeHint() const override { return QSize(640, 84); }
+	QSize sizeHint() const override { return QSize(640, 88); }
 
 protected:
 	void paintEvent(QPaintEvent *event) override;
 	void mousePressEvent(QMouseEvent *event) override;
 	void mouseMoveEvent(QMouseEvent *event) override;
 	void mouseReleaseEvent(QMouseEvent *event) override;
+	void leaveEvent(QEvent *event) override;
 
 private:
 	qint64 timeAtPosition(int x) const;
@@ -49,6 +50,7 @@ private:
 
 	int dragStartX_ = -1;
 	int dragCurrentX_ = -1;
+	int hoverIndex_ = -1;
 
 	std::function<void()> onSelectionsChanged_;
 	std::function<void(qint64)> onPlayheadChanged_;
