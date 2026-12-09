@@ -104,6 +104,11 @@ private:
 	bool draggingSelection_ = false;
 	bool selectionFollowsLive_ = false;
 	bool pressHitMarker_ = false;
+	/* Right-button drag pans the zoomed scale sideways. */
+	bool panning_ = false;
+	bool panMoved_ = false;
+	QPoint panAnchorPos_;
+	qint64 panAnchorAxisEnd_ = 0;
 	qint64 dragAnchor_ = 0;
 	qint64 positionBeforePress_ = 0;
 	bool positionPressMoved_ = false;

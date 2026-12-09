@@ -730,8 +730,19 @@ void ReplayTimeline::mousePressEvent(QMouseEvent *event)
 
 		if (doubleClick && rangeEnd_ > rangeStart_) {
 			lastRightPressMs_ = 0;
+			panning_ = false;
 			setSelectionEndAt(pos.x());
+			event->accept();
+			return;
 		}
+
+		/* A right press that is not half of a double click turns into a pan:
+		 * holding it and dragging sideways shifts the zoomed scale, like
+		 * dragging the ruler itself. */
+		panning_ = zoomSpan_ > 0;
+		panMoved_ = false;
+		panAnchorPos_ = pos;
+		panAnchorAxisEnd_ = axisEnd();
 
 		event->accept();
 		return;
@@ -822,6 +833,31 @@ void ReplayTimeline::mousePressEvent(QMouseEvent *event)
 
 void ReplayTimeline::mouseMoveEvent(QMouseEvent *event)
 {
+	if (panning_) {
+		if (!(event->buttons() & Qt::RightButton)) {
+			panning_ = false;
+			panMoved_ = false;
+		} else {
+			const int dx = event->pos().x() - panAnchorPos_.x();
+			if (!panMoved_ && std::abs(dx) <= QApplication::startDragDistance())
+				return;
+
+			panMoved_ = true;
+			/* A real drag is never half of a double click. */
+			lastRightPressMs_ = 0;
+			const qint64 span = axisSpan();
+			const int grooveWidth = std::max(1, grooveRect().width());
+			const qint64 shift = qint64(dx) * span / grooveWidth;
+			/* Dragging right reveals older moments and dragging left the newer
+			 * ones; the window stays inside the buffered history. */
+			const qint64 lower = std::min(rangeStart_ + span, liveAxisEnd());
+			axisEnd_ = std::clamp<qint64>(panAnchorAxisEnd_ - shift, lower, liveAxisEnd());
+			setCursor(Qt::ClosedHandCursor);
+			update();
+			return;
+		}
+	}
+
 	/* A lost release happens when the buffer stops mid-drag and the dock hides,
 	 * so trust the button state rather than the last press. */
 	if ((scrubbing_ || draggingSelection_) && !(event->buttons() & Qt::LeftButton)) {
@@ -881,6 +917,17 @@ void ReplayTimeline::mouseMoveEvent(QMouseEvent *event)
 
 void ReplayTimeline::mouseReleaseEvent(QMouseEvent *event)
 {
+	if (event->button() == Qt::RightButton) {
+		if (panning_) {
+			panning_ = false;
+			panMoved_ = false;
+			setCursor(Qt::PointingHandCursor);
+			update();
+		}
+		QWidget::mouseReleaseEvent(event);
+		return;
+	}
+
 	if (event->button() != Qt::LeftButton) {
 		QWidget::mouseReleaseEvent(event);
 		return;
@@ -920,6 +967,12 @@ void ReplayTimeline::mouseDoubleClickEvent(QMouseEvent *event)
 	}
 
 	const qint64 rawTime = rawTimeAtPosition(event->pos().x());
+
+	/* A right double click ends the clip; it must never be mistaken for a pan. */
+	if (event->button() == Qt::RightButton) {
+		panning_ = false;
+		panMoved_ = false;
+	}
 
 	/* The first click of the pair has already seeked; a double click works on the
 	 * clip and must not leave the playhead where the click happened. */
