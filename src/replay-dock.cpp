@@ -5,6 +5,7 @@
 
 #include <obs-frontend-api.h>
 #include <obs-module.h>
+#include <util/bmem.h>
 #include <util/config-file.h>
 #include <util/platform.h>
 
@@ -61,6 +62,23 @@ int nativeReplayBufferTimeSec()
 		seconds = 60;
 
 	return std::clamp(seconds, 1, 24 * 60 * 60);
+}
+
+/* The folder the native recording output writes to. Exports land there too, so
+ * the plugin never invents a directory of its own. */
+QString nativeRecordOutputPath()
+{
+	char *path = obs_frontend_get_current_record_output_path();
+	QString result = QString::fromUtf8(path ? path : "");
+	bfree(path);
+
+	if (result.isEmpty()) {
+		result = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+		if (result.isEmpty())
+			result = QDir::homePath();
+	}
+
+	return result;
 }
 
 QString T(const char *key)
@@ -236,6 +254,7 @@ private:
 	void ensureOutput();
 	void bindEncoders();
 	void syncMaxTime();
+	void syncOutputPath();
 	void loadDockState();
 	void saveDockState();
 	void setPanelCollapsed(bool collapsed);
@@ -289,6 +308,7 @@ private:
 	bool panelCollapsed_ = false;
 	int hotkeySyncTicks_ = 0;
 	int maxTimeSec_ = -1;
+	QString outputPath_;
 
 	uint64_t previewRequestId_ = 0;
 	qint64 lastPreviewRequestMs_ = 0;
@@ -660,10 +680,8 @@ void ReplayDock::ensureOutput()
 	if (output_)
 		return;
 
-	QString directory = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
-	if (directory.isEmpty())
-		directory = QDir::homePath();
-	directory = QDir(directory).filePath("OBS Replay Pro");
+	const QString directory = nativeRecordOutputPath();
+	outputPath_ = directory;
 
 	obs_data_t *settings = obs_data_create();
 	obs_data_set_string(settings, "directory", directory.toUtf8().constData());
@@ -945,6 +963,28 @@ void ReplayDock::syncMaxTime()
 	timeline_->resetZoom();
 }
 
+void ReplayDock::syncOutputPath()
+{
+	/* The recording folder can be changed while the buffer runs; keep the export
+	 * destination in step with the native recording output. */
+	const QString path = nativeRecordOutputPath();
+	if (path == outputPath_)
+		return;
+
+	outputPath_ = path;
+
+	if (!output_)
+		return;
+
+	obs_data_t *settings = obs_output_get_settings(output_);
+	if (!settings)
+		return;
+
+	obs_data_set_string(settings, "directory", path.toUtf8().constData());
+	obs_output_update(output_, settings);
+	obs_data_release(settings);
+}
+
 void ReplayDock::setPanelCollapsed(bool collapsed)
 {
 	panelCollapsed_ = collapsed;
@@ -1102,6 +1142,7 @@ void ReplayDock::onTimer()
 		hotkeySyncTicks_ = 0;
 		syncToggleHotkeyBindings();
 		syncMaxTime();
+		syncOutputPath();
 	}
 }
 
