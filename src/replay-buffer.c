@@ -456,6 +456,91 @@ void replay_buffer_cache_clear(replay_buffer_cache_t *cache)
 	pthread_mutex_unlock(&cache->mutex);
 }
 
+void replay_buffer_cache_steal(replay_buffer_cache_t *cache, replay_buffer_retired_t *retired)
+{
+	memset(retired, 0, sizeof(*retired));
+
+	if (!cache) {
+		return;
+	}
+
+	pthread_mutex_lock(&cache->mutex);
+
+	retired->blocks = cache->blocks;
+	retired->blocks_num = cache->blocks_num;
+	retired->blocks_capacity = cache->blocks_capacity;
+	retired->first_block = cache->first_block;
+	retired->first_index = cache->first_index;
+	retired->next_index = cache->next_index;
+	retired->gops = cache->gops.array;
+	retired->gops_num = cache->gops.num;
+	retired->gops_capacity = cache->gops.capacity;
+
+	cache->blocks = NULL;
+	cache->blocks_num = 0;
+	cache->blocks_capacity = 0;
+	cache->first_block = cache_block_of(cache->next_index);
+	cache->first_index = cache->next_index;
+	cache->gops.array = NULL;
+	cache->gops.num = 0;
+	cache->gops.capacity = 0;
+	cache->gops_head = 0;
+	cache->first_dts_usec = 0;
+	cache->last_dts_usec = 0;
+	cache->total_size = 0;
+	cache->need_keyframe = true;
+	cache->pin_active = false;
+	cache->dropped_packets = 0;
+	cache->dropped_bytes = 0;
+	cache->dropped_keyframes = 0;
+	cache->push_failures = 0;
+
+	pthread_mutex_unlock(&cache->mutex);
+}
+
+void replay_buffer_retired_free(replay_buffer_retired_t *retired)
+{
+	if (!retired) {
+		return;
+	}
+
+	struct replay_buffer_packet **blocks = retired->blocks;
+	const size_t blocks_num = retired->blocks_num;
+
+	if (blocks) {
+		/* No cache lock and no cache pointer: the store is private to this
+		 * thread, so releasing the packets here cannot block the encoder. */
+		for (uint64_t index = retired->first_index; index < retired->next_index; index++) {
+			const uint64_t block = cache_block_of(index);
+
+			if (block < retired->first_block) {
+				continue;
+			}
+
+			const size_t offset = (size_t)(block - retired->first_block);
+			if (offset >= blocks_num) {
+				continue;
+			}
+
+			struct replay_buffer_packet *slot = &blocks[offset][index % REPLAY_BUFFER_BLOCK_PACKETS];
+			if (slot->magic != REPLAY_BUFFER_SLOT_LIVE || slot->index != index) {
+				continue;
+			}
+
+			slot->magic = 0;
+			obs_encoder_packet_release(&slot->packet);
+		}
+
+		for (size_t i = 0; i < blocks_num; i++) {
+			bfree(blocks[i]);
+		}
+		bfree(blocks);
+	}
+
+	bfree(retired->gops);
+	memset(retired, 0, sizeof(*retired));
+}
+
 static void cache_note_drop(replay_buffer_cache_t *cache, const struct encoder_packet *packet, bool keyframe,
 			    bool failure)
 {

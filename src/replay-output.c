@@ -23,6 +23,7 @@
 #include <libavutil/avutil.h>
 #include <libavutil/dict.h>
 #include <libavutil/pixfmt.h>
+#include <string.h>
 
 #define do_log(level, format, ...) \
 	blog(level, "[ffmpeg muxer: '%s'] " format, obs_output_get_name(stream->output), ##__VA_ARGS__)
@@ -58,6 +59,98 @@ static inline void replay_clear(struct ffmpeg_muxer *stream)
 	}
 }
 
+struct replay_retire {
+	replay_buffer_retired_t cache;
+	replay_buffer_player_t *player;
+	replay_buffer_frame_decoder_t *decoder;
+};
+
+static void *replay_retire_thread(void *data)
+{
+	struct replay_retire *retire = data;
+
+	/* Runs off the encoder thread: the player/decoder threads may still be
+	 * winding down, and freeing the packet blocks hands back what can be
+	 * gigabytes of memory. */
+	replay_buffer_player_destroy(retire->player);
+	replay_buffer_frame_decoder_destroy(retire->decoder);
+	replay_buffer_retired_free(&retire->cache);
+	bfree(retire);
+	return NULL;
+}
+
+static void replay_join_retire(struct ffmpeg_muxer *stream)
+{
+	if (stream->retire_thread_joinable) {
+		pthread_join(stream->retire_thread, NULL);
+		stream->retire_thread_joinable = false;
+	}
+}
+
+/* Releasing a full 30 minute buffer means walking every packet and returning
+ * every block. Doing that inline in the encoded-packet callback stalled the
+ * encoder thread until the whole cache was gone, which made stopping feel like
+ * a hang. Detach the stored packets (and the preview player/decoder) under the
+ * replay lock, then reclaim them on a detached thread; the cache object stays
+ * valid and empty so a quick stop/start does not have to wait. */
+static void replay_retire_buffer(struct ffmpeg_muxer *stream)
+{
+	/* The previous retire finishes long before this one starts; join it so the
+	 * thread handle can be reused. */
+	replay_join_retire(stream);
+
+	struct replay_retire *retire = bzalloc(sizeof(*retire));
+	replay_buffer_retired_t detached;
+	memset(&detached, 0, sizeof(detached));
+
+	if (stream->replay_mutex_initialized) {
+		pthread_mutex_lock(&stream->replay_mutex);
+	}
+
+	/* Everything below is O(1) or a handful of queued packets. */
+	while (stream->packets.size > 0) {
+		struct encoder_packet pkt;
+		deque_pop_front(&stream->packets, &pkt, sizeof(pkt));
+		obs_encoder_packet_release(&pkt);
+	}
+
+	stream->cur_size = 0;
+	stream->cur_time = 0;
+	stream->max_time = 0;
+	stream->save_ts = 0;
+
+	replay_buffer_player_t *player = stream->player;
+	replay_buffer_frame_decoder_t *decoder = stream->frame_decoder;
+	stream->player = NULL;
+	stream->frame_decoder = NULL;
+
+	if (stream->replay_mutex_initialized) {
+		pthread_mutex_unlock(&stream->replay_mutex);
+	}
+
+	/* Takes the cache lock for a moment only; the store itself is released
+	 * later without any lock. */
+	replay_buffer_cache_steal(stream->replay_cache, &detached);
+
+	if (!retire) {
+		/* Out of memory: reclaim in place rather than leak. */
+		replay_buffer_player_destroy(player);
+		replay_buffer_frame_decoder_destroy(decoder);
+		replay_buffer_retired_free(&detached);
+		return;
+	}
+
+	retire->cache = detached;
+	retire->player = player;
+	retire->decoder = decoder;
+
+	stream->retire_thread_joinable =
+		pthread_create(&stream->retire_thread, NULL, replay_retire_thread, retire) == 0;
+	if (!stream->retire_thread_joinable) {
+		replay_retire_thread(retire);
+	}
+}
+
 static void replay_clear_export_jobs(struct ffmpeg_muxer *stream);
 
 static void ffmpeg_mux_destroy(void *data)
@@ -89,6 +182,10 @@ static void ffmpeg_mux_destroy(void *data)
 		pthread_join(stream->mux_thread, NULL);
 		stream->mux_thread_joinable = false;
 	}
+
+	/* The last stop may still be reclaiming its buffer; wait for it before the
+	 * cache pointer below is freed. */
+	replay_join_retire(stream);
 
 	replay_clear_export_jobs(stream);
 	replay_clear(stream);
@@ -1597,7 +1694,7 @@ static void deactivate_replay_buffer(struct ffmpeg_muxer *stream, int code)
 	os_atomic_set_bool(&stream->active, false);
 	os_atomic_set_bool(&stream->sent_headers, false);
 	os_atomic_set_bool(&stream->stopping, false);
-	replay_clear(stream);
+	replay_retire_buffer(stream);
 }
 
 static void replay_data_process(struct ffmpeg_muxer *stream, struct encoder_packet *packet);

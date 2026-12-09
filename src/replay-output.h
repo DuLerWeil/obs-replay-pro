@@ -89,6 +89,11 @@ struct ffmpeg_muxer {
 	/* these are accessed both by replay and by HLS */
 	pthread_t mux_thread;
 	bool mux_thread_joinable;
+	/* Reclaiming a long buffer (tens of thousands of packets) would stall the
+	 * encoder thread, so on stop the cache is swapped out and destroyed by this
+	 * detached thread instead. */
+	pthread_t retire_thread;
+	bool retire_thread_joinable;
 	struct deque packets;
 
 	/* HLS only */
