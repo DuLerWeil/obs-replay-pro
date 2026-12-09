@@ -77,13 +77,6 @@ QString formatBytes(qint64 bytes)
 	return QString::number(mb, 'f', 1) + " MB";
 }
 
-QString statusPillText(bool active, const QString &text)
-{
-	const QString color = active ? QStringLiteral("#4cd964") : QStringLiteral("#7d7d84");
-	return QStringLiteral("<span style=\"color:%1;\">%2</span>&nbsp;&nbsp;%3")
-		.arg(color, QString(QChar(0x25CF)), text.toHtmlEscaped());
-}
-
 QString exportErrorText(int error)
 {
 	switch (error) {
@@ -217,6 +210,9 @@ private:
 	void applyLimits();
 	void loadLimits();
 	void saveLimits();
+	void loadDockState();
+	void saveDockState();
+	void setPanelCollapsed(bool collapsed);
 	void togglePlayback();
 	void stopPlayback();
 
@@ -240,7 +236,9 @@ private:
 	QLabel *playheadLabel_ = nullptr;
 	QLabel *selectionTitle_ = nullptr;
 	QLabel *exportStatusLabel_ = nullptr;
-	QPushButton *startButton_ = nullptr;
+	QPushButton *panelToggleButton_ = nullptr;
+	QFrame *selectionPanel_ = nullptr;
+	QToolButton *powerButton_ = nullptr;
 	QToolButton *playButton_ = nullptr;
 	QPushButton *applyButton_ = nullptr;
 	QPushButton *clearButton_ = nullptr;
@@ -258,6 +256,7 @@ private:
 	bool playing_ = false;
 	bool previewPending_ = false;
 	bool followPlayhead_ = true;
+	bool panelCollapsed_ = false;
 
 	uint64_t previewRequestId_ = 0;
 	qint64 lastPreviewRequestMs_ = 0;
@@ -277,6 +276,7 @@ ReplayDock::ReplayDock(QWidget *parent) : QWidget(parent)
 {
 	buildUi();
 	loadLimits();
+	loadDockState();
 
 	timer_ = new QTimer(this);
 	connect(timer_, &QTimer::timeout, this, [this]() { onTimer(); });
@@ -321,14 +321,6 @@ void ReplayDock::buildUi()
 	setObjectName("ReplayRoot");
 	setMinimumWidth(400);
 	setStyleSheet(QStringLiteral(R"(
-		QLabel#StatusPill {
-			color: #d8d8dc;
-			font-size: 12px;
-			background: rgba(0, 0, 0, 56);
-			border: 1px solid rgba(255, 255, 255, 14);
-			border-radius: 10px;
-			padding: 5px 11px;
-		}
 		QLabel#SectionTitle {
 			color: rgba(255, 255, 255, 120);
 			font-size: 11px;
@@ -366,27 +358,20 @@ void ReplayDock::buildUi()
 			border-color: rgba(255, 255, 255, 13);
 			color: rgba(255, 255, 255, 71);
 		}
-		QPushButton#StartButton {
-			background: #f2793d;
-			border: 1px solid #f2793d;
-			color: #ffffff;
-			font-weight: 600;
+		QToolButton#PowerLight {
+			background: #ff453a;
+			border: 2px solid rgba(255, 255, 255, 26);
+			border-radius: 9px;
 		}
-		QPushButton#StartButton:hover {
-			background: #ff8a4d;
-			border-color: #ff8a4d;
+		QToolButton#PowerLight:hover {
+			border-color: rgba(255, 255, 255, 80);
 		}
-		QPushButton#StartButton:pressed {
-			background: #da6a32;
-			border-color: #da6a32;
+		QToolButton#PowerLight[active="true"] {
+			background: #32d74b;
+			border-color: rgba(50, 215, 75, 110);
 		}
-		QPushButton#StartButton[active="true"] {
-			background: rgba(242, 121, 61, 26);
-			border: 1px solid rgba(242, 121, 61, 122);
-			color: #ff9c66;
-		}
-		QPushButton#StartButton[active="true"]:hover {
-			background: rgba(242, 121, 61, 46);
+		QToolButton#PowerLight[active="true"]:hover {
+			border-color: rgba(50, 215, 75, 180);
 		}
 		QPushButton#PrimaryButton {
 			background: #f2793d;
@@ -484,25 +469,40 @@ void ReplayDock::buildUi()
 	root->setContentsMargins(14, 12, 14, 12);
 	root->setSpacing(10);
 
-	/* Header: live status pill and the buffer toggle. */
+	/* Header: the power light doubles as the start/stop switch, the status text
+	 * only reports whether the buffer runs, and the toggle shows/hides the
+	 * selections panel on the right. */
 	auto *headerRow = new QHBoxLayout();
 	headerRow->setSpacing(8);
 
+	powerButton_ = new QToolButton(this);
+	powerButton_->setObjectName("PowerLight");
+	powerButton_->setFixedSize(18, 18);
+	powerButton_->setCursor(Qt::PointingHandCursor);
+	powerButton_->setFocusPolicy(Qt::NoFocus);
+	headerRow->addWidget(powerButton_);
+
 	statusLabel_ = new QLabel(this);
-	statusLabel_->setObjectName("StatusPill");
-	statusLabel_->setTextFormat(Qt::RichText);
+	statusLabel_->setObjectName("Muted");
 	statusLabel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 	headerRow->addWidget(statusLabel_, 1);
 
-	startButton_ = new QPushButton(T("ReplayPro.Start"), this);
-	startButton_->setObjectName("StartButton");
-	startButton_->setCursor(Qt::PointingHandCursor);
-	headerRow->addWidget(startButton_);
+	panelToggleButton_ = new QPushButton(this);
+	panelToggleButton_->setObjectName("LinkButton");
+	panelToggleButton_->setCursor(Qt::PointingHandCursor);
+	panelToggleButton_->setToolTip(T("ReplayPro.ToggleSelections"));
+	headerRow->addWidget(panelToggleButton_);
 	root->addLayout(headerRow);
+
+	/* Preview on the left, selections panel on the right. */
+	auto *bodyRow = new QHBoxLayout();
+	bodyRow->setSpacing(10);
 
 	preview_ = new ReplayPreview(this);
 	preview_->setMinimumHeight(160);
-	root->addWidget(preview_, 1);
+	preview_->setMinimumWidth(220);
+	bodyRow->addWidget(preview_, 1);
+	root->addLayout(bodyRow, 1);
 
 	/* Timeline card with the hint underneath. */
 	auto *timelineCard = new QFrame(this);
@@ -587,24 +587,30 @@ void ReplayDock::buildUi()
 	transportRow->addWidget(applyButton_);
 	root->addLayout(transportRow);
 
-	connect(startButton_, &QPushButton::clicked, this, [this]() { toggleBuffer(); });
+	connect(powerButton_, &QToolButton::clicked, this, [this]() { toggleBuffer(); });
 	connect(playButton_, &QToolButton::clicked, this, [this]() { togglePlayback(); });
 	connect(applyButton_, &QPushButton::clicked, this, [this]() { applyLimits(); });
 	connect(maxTimeSpin_, &QSpinBox::valueChanged, this, [this](int) { saveLimits(); });
+	connect(panelToggleButton_, &QPushButton::clicked, this, [this]() {
+		setPanelCollapsed(!panelCollapsed_);
+		saveDockState();
+	});
 
-	/* Selections card: header, list and export actions. */
-	auto *selectionCard = new QFrame(this);
-	selectionCard->setObjectName("Card");
-	auto *selectionLayout = new QVBoxLayout(selectionCard);
+	/* Selections panel docked to the right of the preview; the header toggle
+	 * collapses it so the preview can take the full width. */
+	selectionPanel_ = new QFrame(this);
+	selectionPanel_->setObjectName("Card");
+	selectionPanel_->setFixedWidth(232);
+	auto *selectionLayout = new QVBoxLayout(selectionPanel_);
 	selectionLayout->setContentsMargins(10, 9, 10, 10);
 	selectionLayout->setSpacing(8);
 
 	auto *selectionHeader = new QHBoxLayout();
-	selectionTitle_ = new QLabel(selectionCard);
+	selectionTitle_ = new QLabel(selectionPanel_);
 	selectionTitle_->setObjectName("SectionTitle");
 	selectionHeader->addWidget(selectionTitle_);
 	selectionHeader->addStretch(1);
-	clearButton_ = new QPushButton(T("ReplayPro.Clear"), selectionCard);
+	clearButton_ = new QPushButton(T("ReplayPro.Clear"), selectionPanel_);
 	clearButton_->setObjectName("LinkButton");
 	clearButton_->setCursor(Qt::PointingHandCursor);
 	selectionHeader->addWidget(clearButton_);
@@ -616,40 +622,36 @@ void ReplayDock::buildUi()
 		updateControls();
 	});
 
-	selectionList_ = new QListWidget(selectionCard);
-	selectionList_->setMinimumHeight(52);
-	selectionList_->setMaximumHeight(120);
+	selectionList_ = new QListWidget(selectionPanel_);
+	selectionList_->setMinimumHeight(80);
 	selectionList_->setSelectionMode(QAbstractItemView::NoSelection);
 	selectionList_->setFocusPolicy(Qt::NoFocus);
 	selectionList_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 	selectionList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	selectionLayout->addWidget(selectionList_);
+	selectionLayout->addWidget(selectionList_, 1);
 
-	auto *exportRow = new QHBoxLayout();
-	exportRow->setSpacing(8);
-
-	exportStatusLabel_ = new QLabel(selectionCard);
+	exportStatusLabel_ = new QLabel(selectionPanel_);
 	exportStatusLabel_->setObjectName("Muted");
-	exportStatusLabel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-	exportRow->addWidget(exportStatusLabel_, 1);
+	exportStatusLabel_->setWordWrap(true);
+	selectionLayout->addWidget(exportStatusLabel_);
 
-	exportSeparateButton_ = new QPushButton(T("ReplayPro.ExportSeparate"), selectionCard);
+	exportSeparateButton_ = new QPushButton(T("ReplayPro.ExportSeparate"), selectionPanel_);
 	exportSeparateButton_->setCursor(Qt::PointingHandCursor);
-	exportRow->addWidget(exportSeparateButton_);
+	selectionLayout->addWidget(exportSeparateButton_);
 
-	exportMergeButton_ = new QPushButton(T("ReplayPro.ExportMerge"), selectionCard);
+	exportMergeButton_ = new QPushButton(T("ReplayPro.ExportMerge"), selectionPanel_);
 	exportMergeButton_->setObjectName("PrimaryButton");
 	exportMergeButton_->setCursor(Qt::PointingHandCursor);
-	exportRow->addWidget(exportMergeButton_);
-	selectionLayout->addLayout(exportRow);
+	selectionLayout->addWidget(exportMergeButton_);
 
-	root->addWidget(selectionCard);
+	bodyRow->addWidget(selectionPanel_);
 
 	connect(exportSeparateButton_, &QPushButton::clicked, this,
 		[this]() { exportSelections(REPLAY_EXPORT_MODE_SEPARATE); });
 	connect(exportMergeButton_, &QPushButton::clicked, this,
 		[this]() { exportSelections(REPLAY_EXPORT_MODE_MERGE); });
 
+	setPanelCollapsed(false);
 	updateControls();
 	refreshBufferState();
 }
@@ -951,6 +953,42 @@ void ReplayDock::saveLimits()
 	config_save_safe(config, "tmp", nullptr);
 }
 
+void ReplayDock::setPanelCollapsed(bool collapsed)
+{
+	panelCollapsed_ = collapsed;
+
+	if (selectionPanel_)
+		selectionPanel_->setVisible(!collapsed);
+
+	if (panelToggleButton_) {
+		const QString title = T("ReplayPro.Selections");
+		panelToggleButton_->setText(collapsed ? title + QStringLiteral(" \u203A")
+						      : QStringLiteral("\u2039 ") + title);
+	}
+}
+
+void ReplayDock::loadDockState()
+{
+	config_t *config = obs_frontend_get_profile_config();
+	if (!config)
+		return;
+
+	setPanelCollapsed(config_get_bool(config, "obs-replay-pro", "selection_collapsed"));
+}
+
+void ReplayDock::saveDockState()
+{
+	config_t *config = obs_frontend_get_profile_config();
+	if (!config)
+		return;
+
+	if (config_get_bool(config, "obs-replay-pro", "selection_collapsed") == panelCollapsed_)
+		return;
+
+	config_set_bool(config, "obs-replay-pro", "selection_collapsed", panelCollapsed_);
+	config_save_safe(config, "tmp", nullptr);
+}
+
 void ReplayDock::applyLimits()
 {
 	saveLimits();
@@ -1086,7 +1124,7 @@ void ReplayDock::refreshBufferState()
 
 	if (!active) {
 		timeline_->setMaxDuration((qint64)maxTimeSpin_->value() * 1000000);
-		statusLabel_->setText(statusPillText(false, T("ReplayPro.Inactive")));
+		statusLabel_->setText(T("ReplayPro.Inactive"));
 		return;
 	}
 
@@ -1122,10 +1160,12 @@ void ReplayDock::refreshBufferState()
 		timeline_->setRange(0, 0);
 	}
 
-	const QString buffered = QString("%1 %2").arg(T("ReplayPro.Buffered"), formatDuration(end - start));
-	const QString separator = QStringLiteral(" %1 ").arg(QChar(0x00B7));
-	statusLabel_->setText(statusPillText(
-		true, T("ReplayPro.Active") + separator + buffered + separator + formatBytes(bufferBytes_)));
+	/* The running time is intentionally left out; the text only tells the state
+	 * and the memory the buffer currently holds. */
+	const QString text = QStringLiteral("%1 %2 %3")
+				     .arg(T("ReplayPro.Active"), QStringLiteral("\u00B7"), formatBytes(bufferBytes_));
+	if (statusLabel_->text() != text)
+		statusLabel_->setText(text);
 }
 
 void ReplayDock::pollExportStatus()
@@ -1361,14 +1401,14 @@ void ReplayDock::updateControls()
 		}
 	}
 
-	if (startButton_) {
-		const QString text = bufferActive_ ? T("ReplayPro.Stop") : T("ReplayPro.Start");
-		if (startButton_->text() != text)
-			startButton_->setText(text);
-		if (startButton_->property("active").toBool() != bufferActive_) {
-			startButton_->setProperty("active", bufferActive_);
-			startButton_->style()->unpolish(startButton_);
-			startButton_->style()->polish(startButton_);
+	if (powerButton_) {
+		const QString tip = bufferActive_ ? T("ReplayPro.Stop") : T("ReplayPro.Start");
+		if (powerButton_->toolTip() != tip)
+			powerButton_->setToolTip(tip);
+		if (powerButton_->property("active").toBool() != bufferActive_) {
+			powerButton_->setProperty("active", bufferActive_);
+			powerButton_->style()->unpolish(powerButton_);
+			powerButton_->style()->polish(powerButton_);
 		}
 	}
 	if (playButton_) {
