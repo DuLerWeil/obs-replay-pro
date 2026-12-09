@@ -13,19 +13,16 @@ struct ReplaySelection {
 	qint64 endUsec = 0;
 };
 
-/* Interactive timeline used by the replay dock. It draws the configured cache
- * window with a ruler anchored on the live edge, the playhead and every
- * selection. Dragging seeks, Shift+drag shapes a selection and the wheel zooms,
- * following the gesture model of the replay panel's timeline. */
+/* Interactive timeline used by the replay dock. It draws the buffered history
+ * with a ruler anchored on the live edge, the playhead and every selection.
+ * Dragging seeks, Shift+drag shapes a selection and the wheel zooms, following
+ * the gesture model of the replay panel's timeline. */
 class ReplayTimeline : public QWidget {
 public:
 	explicit ReplayTimeline(QWidget *parent = nullptr);
 
 	void setRange(qint64 startUsec, qint64 endUsec);
 	void setPlayhead(qint64 usec);
-	/* The cache duration from the output settings; the axis keeps this length
-	 * instead of rescaling with every buffered frame. */
-	void setMaxDuration(qint64 usec);
 	void resetZoom();
 
 	const QVector<ReplaySelection> &selections() const { return selections_; }
@@ -80,7 +77,6 @@ private:
 	qint64 rangeStart_ = 0;
 	qint64 rangeEnd_ = 0;
 	qint64 playhead_ = 0;
-	qint64 maxDuration_ = 0;
 	qint64 zoomSpan_ = 0;
 	qint64 axisEnd_ = 0;
 	QVector<ReplaySelection> selections_;

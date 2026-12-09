@@ -971,7 +971,6 @@ void ReplayDock::syncMaxTime()
 		calldata_free(&cd);
 	}
 
-	timeline_->setMaxDuration((qint64)maxTimeSec_ * 1000000);
 	timeline_->resetZoom();
 }
 
@@ -1171,7 +1170,6 @@ void ReplayDock::refreshBufferState()
 			bufferEnd_ = 0;
 			playhead_ = 0;
 			timeline_->setRange(0, 0);
-			timeline_->setMaxDuration((qint64)maxTimeSec_ * 1000000);
 			timeline_->resetZoom();
 			preview_->clearImage();
 			previewPending_ = false;
@@ -1187,7 +1185,6 @@ void ReplayDock::refreshBufferState()
 			playhead_ = 0;
 			timeline_->setRange(0, 0);
 			timeline_->setPlayhead(0);
-			timeline_->setMaxDuration((qint64)maxTimeSec_ * 1000000);
 			timeline_->resetZoom();
 			exportStatusLabel_->clear();
 		}
@@ -1195,10 +1192,8 @@ void ReplayDock::refreshBufferState()
 		updateControls();
 	}
 
-	if (!active) {
-		timeline_->setMaxDuration((qint64)maxTimeSec_ * 1000000);
+	if (!active)
 		return;
-	}
 
 	uint8_t stack[2048];
 	calldata_t cd;
@@ -1207,13 +1202,7 @@ void ReplayDock::refreshBufferState()
 
 	const qint64 start = (qint64)calldata_int(&cd, "start_time_usec");
 	const qint64 end = (qint64)calldata_int(&cd, "end_time_usec");
-	const qint64 maxTime = (qint64)calldata_int(&cd, "max_time_usec");
 	calldata_free(&cd);
-
-	/* The axis length comes from the buffer's configured duration, not from how
-	 * much has been buffered so far. */
-	if (maxTime > 0)
-		timeline_->setMaxDuration(maxTime);
 
 	bufferStart_ = start;
 	bufferEnd_ = end;

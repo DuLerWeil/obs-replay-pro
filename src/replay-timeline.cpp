@@ -194,20 +194,6 @@ void ReplayTimeline::setPlayhead(qint64 usec)
 	update();
 }
 
-void ReplayTimeline::setMaxDuration(qint64 usec)
-{
-	if (usec < 0) {
-		usec = 0;
-	}
-	if (maxDuration_ == usec) {
-		return;
-	}
-
-	maxDuration_ = usec;
-	clampZoom();
-	update();
-}
-
 void ReplayTimeline::resetZoom()
 {
 	if (zoomSpan_ == 0) {
@@ -238,10 +224,13 @@ void ReplayTimeline::clearSelections()
 	notifySelectionChanged();
 }
 
+/* The axis covers exactly the buffered history. Drawing the still empty part of
+ * the configured cache would label times the buffer does not hold, and a click
+ * there would be clamped to the oldest buffered moment, so a selection end
+ * could never be placed in that part of the groove. */
 qint64 ReplayTimeline::fullAxisSpan() const
 {
-	const qint64 buffered = rangeEnd_ - rangeStart_;
-	return std::max(maxDuration_, buffered);
+	return std::max<qint64>(0, rangeEnd_ - rangeStart_);
 }
 
 qint64 ReplayTimeline::axisLead() const
@@ -251,7 +240,9 @@ qint64 ReplayTimeline::axisLead() const
 
 qint64 ReplayTimeline::axisSpan() const
 {
-	const qint64 full = fullAxisSpan() + 2 * axisLead();
+	/* Only the space past "now" is reserved, the way a recorder slides its
+	 * recent history under a fixed live edge. */
+	const qint64 full = fullAxisSpan() + axisLead();
 	if (zoomSpan_ > 0 && zoomSpan_ < full) {
 		return zoomSpan_;
 	}
@@ -282,14 +273,16 @@ QRect ReplayTimeline::grooveRect() const
 
 void ReplayTimeline::clampZoom()
 {
-	const qint64 full = fullAxisSpan() + 2 * axisLead();
+	const qint64 full = fullAxisSpan() + axisLead();
 	if (zoomSpan_ <= 0 || zoomSpan_ >= full) {
 		zoomSpan_ = 0;
 		axisEnd_ = liveAxisEnd();
 		return;
 	}
 
-	axisEnd_ = std::clamp(axisEnd_, rangeStart_, liveAxisEnd());
+	/* A zoomed window stays inside the buffered history, so no part of the
+	 * groove maps to a time the buffer does not hold. */
+	axisEnd_ = std::clamp(axisEnd_, rangeStart_ + zoomSpan_, liveAxisEnd());
 }
 
 qint64 ReplayTimeline::rawTimeAtPosition(int x) const
@@ -838,13 +831,22 @@ void ReplayTimeline::mouseDoubleClickEvent(QMouseEvent *event)
 		}
 		selectionFollowsLive_ = true;
 	} else if (event->button() == Qt::RightButton) {
-		/* End the last clip here, or start one from the buffer's beginning. */
-		qint64 start = rangeStart_;
-		if (!selections_.isEmpty()) {
-			const ReplaySelection &last = selections_.last();
-			if (last.endUsec - last.startUsec >= kMinSelectionUsec) {
-				start = last.startUsec;
+		/* End the clip under the cursor here, or start one from the buffer's
+		 * beginning so the end can be chosen before the start. */
+		int index = -1;
+		for (int i = selections_.size() - 1; i >= 0; --i) {
+			if (time >= selections_[i].startUsec && time <= selections_[i].endUsec) {
+				index = i;
+				break;
 			}
+		}
+		if (index < 0 && !selections_.isEmpty()) {
+			index = selections_.size() - 1;
+		}
+
+		qint64 start = rangeStart_;
+		if (index >= 0 && selections_[index].endUsec - selections_[index].startUsec >= kMinSelectionUsec) {
+			start = selections_[index].startUsec;
 		}
 
 		if (time - start < kMinSelectionUsec) {
@@ -852,13 +854,16 @@ void ReplayTimeline::mouseDoubleClickEvent(QMouseEvent *event)
 			return;
 		}
 
-		if (selections_.isEmpty()) {
-			selections_.append(ReplaySelection{start, time});
+		if (index >= 0) {
+			selections_[index] = ReplaySelection{start, time};
+			/* Only the clip that ended at "now" stops following the buffer. */
+			if (index == selections_.size() - 1) {
+				selectionFollowsLive_ = false;
+			}
 		} else {
-			selections_.last() = ReplaySelection{start, time};
+			selections_.append(ReplaySelection{start, time});
+			selectionFollowsLive_ = false;
 		}
-
-		selectionFollowsLive_ = false;
 	} else {
 		event->accept();
 		return;
@@ -877,7 +882,7 @@ void ReplayTimeline::wheelEvent(QWheelEvent *event)
 		return;
 	}
 
-	const qint64 full = fullAxisSpan() + 2 * axisLead();
+	const qint64 full = fullAxisSpan() + axisLead();
 	const QRect groove = grooveRect();
 	if (full <= 0 || groove.width() <= 0) {
 		event->ignore();
@@ -899,7 +904,8 @@ void ReplayTimeline::wheelEvent(QWheelEvent *event)
 		axisEnd_ = liveAxisEnd();
 	} else {
 		zoomSpan_ = next;
-		axisEnd_ = std::clamp(pivot + qint64((1.0 - ratio) * double(next)), rangeStart_, liveAxisEnd());
+		axisEnd_ = std::clamp(pivot + qint64((1.0 - ratio) * double(next)), rangeStart_ + next,
+				      liveAxisEnd());
 	}
 
 	update();
