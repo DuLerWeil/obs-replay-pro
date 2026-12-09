@@ -231,6 +231,9 @@ private:
 	void requestPreview(qint64 usec);
 	void seekTo(qint64 usec);
 	void exportSelections(int mode);
+	void exportAll();
+	void exportRanges(const std::vector<int64_t> &ranges, int mode);
+	void seekToKeyframe(bool forward);
 	void rebuildSelectionList();
 	void updateControls();
 	void showExportError(int error);
@@ -247,10 +250,13 @@ private:
 	QFrame *selectionPanel_ = nullptr;
 	QToolButton *powerButton_ = nullptr;
 	QToolButton *playButton_ = nullptr;
+	QToolButton *prevKeyframeButton_ = nullptr;
+	QToolButton *nextKeyframeButton_ = nullptr;
 	QPushButton *applyButton_ = nullptr;
 	QPushButton *clearButton_ = nullptr;
 	QPushButton *exportSeparateButton_ = nullptr;
 	QPushButton *exportMergeButton_ = nullptr;
+	QPushButton *exportAllButton_ = nullptr;
 	QSpinBox *maxTimeSpin_ = nullptr;
 	QListWidget *selectionList_ = nullptr;
 	QTimer *timer_ = nullptr;
@@ -430,6 +436,22 @@ void ReplayDock::buildUi()
 			background: rgba(255, 255, 255, 10);
 			border-color: rgba(255, 255, 255, 13);
 		}
+		QToolButton#TransportButton {
+			background: rgba(255, 255, 255, 20);
+			border: 1px solid rgba(255, 255, 255, 26);
+			border-radius: 14px;
+		}
+		QToolButton#TransportButton:hover {
+			background: rgba(255, 255, 255, 38);
+		}
+		QToolButton#TransportButton:pressed {
+			background: rgba(242, 121, 61, 89);
+			border-color: rgba(242, 121, 61, 140);
+		}
+		QToolButton#TransportButton:disabled {
+			background: rgba(255, 255, 255, 10);
+			border-color: rgba(255, 255, 255, 13);
+		}
 		QSpinBox {
 			background: rgba(0, 0, 0, 64);
 			border: 1px solid rgba(255, 255, 255, 26);
@@ -512,20 +534,51 @@ void ReplayDock::buildUi()
 	bodyRow->addWidget(preview_, 1);
 	root->addLayout(bodyRow, 1);
 
-	/* Timeline card with the hint underneath. */
+	/* Timeline card: the axis keeps its ruler and markers, while the transport
+	 * controls sit centred right underneath it. */
 	auto *timelineCard = new QFrame(this);
 	timelineCard->setObjectName("Card");
 	auto *timelineLayout = new QVBoxLayout(timelineCard);
 	timelineLayout->setContentsMargins(10, 8, 10, 8);
-	timelineLayout->setSpacing(2);
+	timelineLayout->setSpacing(6);
 
 	timeline_ = new ReplayTimeline(timelineCard);
 	timelineLayout->addWidget(timeline_);
 
-	auto *hint = new QLabel(T("ReplayPro.TimelineHint"), timelineCard);
-	hint->setObjectName("Muted");
-	hint->setWordWrap(true);
-	timelineLayout->addWidget(hint);
+	auto *timelineControls = new QHBoxLayout();
+	timelineControls->setSpacing(12);
+	timelineControls->addStretch(1);
+
+	prevKeyframeButton_ = new QToolButton(timelineCard);
+	prevKeyframeButton_->setObjectName("TransportButton");
+	prevKeyframeButton_->setFixedSize(28, 28);
+	prevKeyframeButton_->setIconSize(QSize(14, 14));
+	prevKeyframeButton_->setIcon(style()->standardIcon(QStyle::SP_MediaSkipBackward));
+	prevKeyframeButton_->setCursor(Qt::PointingHandCursor);
+	prevKeyframeButton_->setFocusPolicy(Qt::NoFocus);
+	prevKeyframeButton_->setToolTip(T("ReplayPro.PrevKeyframe"));
+	timelineControls->addWidget(prevKeyframeButton_);
+
+	playButton_ = new QToolButton(timelineCard);
+	playButton_->setObjectName("PlayButton");
+	playButton_->setFixedSize(34, 34);
+	playButton_->setIconSize(QSize(16, 16));
+	playButton_->setCursor(Qt::PointingHandCursor);
+	playButton_->setFocusPolicy(Qt::NoFocus);
+	timelineControls->addWidget(playButton_);
+
+	nextKeyframeButton_ = new QToolButton(timelineCard);
+	nextKeyframeButton_->setObjectName("TransportButton");
+	nextKeyframeButton_->setFixedSize(28, 28);
+	nextKeyframeButton_->setIconSize(QSize(14, 14));
+	nextKeyframeButton_->setIcon(style()->standardIcon(QStyle::SP_MediaSkipForward));
+	nextKeyframeButton_->setCursor(Qt::PointingHandCursor);
+	nextKeyframeButton_->setFocusPolicy(Qt::NoFocus);
+	nextKeyframeButton_->setToolTip(T("ReplayPro.NextKeyframe"));
+	timelineControls->addWidget(nextKeyframeButton_);
+
+	timelineControls->addStretch(1);
+	timelineLayout->addLayout(timelineControls);
 	root->addWidget(timelineCard);
 
 	timeline_->setOnPlayheadChanged([this](qint64 usec) {
@@ -554,17 +607,9 @@ void ReplayDock::buildUi()
 		updateControls();
 	});
 
-	/* Transport: play button, playhead clock, then the buffer duration editor. */
+	/* Playhead clock and the buffer duration editor. */
 	auto *transportRow = new QHBoxLayout();
 	transportRow->setSpacing(8);
-
-	playButton_ = new QToolButton(this);
-	playButton_->setObjectName("PlayButton");
-	playButton_->setFixedSize(34, 34);
-	playButton_->setIconSize(QSize(16, 16));
-	playButton_->setCursor(Qt::PointingHandCursor);
-	playButton_->setFocusPolicy(Qt::NoFocus);
-	transportRow->addWidget(playButton_);
 
 	playheadLabel_ = new QLabel(this);
 	playheadLabel_->setObjectName("TimeLabel");
@@ -597,6 +642,8 @@ void ReplayDock::buildUi()
 
 	connect(powerButton_, &QToolButton::clicked, this, [this]() { toggleBuffer(); });
 	connect(playButton_, &QToolButton::clicked, this, [this]() { togglePlayback(); });
+	connect(prevKeyframeButton_, &QToolButton::clicked, this, [this]() { seekToKeyframe(false); });
+	connect(nextKeyframeButton_, &QToolButton::clicked, this, [this]() { seekToKeyframe(true); });
 	connect(applyButton_, &QPushButton::clicked, this, [this]() { applyLimits(); });
 	connect(maxTimeSpin_, &QSpinBox::valueChanged, this, [this](int) { saveLimits(); });
 	connect(panelToggleButton_, &QPushButton::clicked, this, [this]() {
@@ -652,12 +699,17 @@ void ReplayDock::buildUi()
 	exportMergeButton_->setCursor(Qt::PointingHandCursor);
 	selectionLayout->addWidget(exportMergeButton_);
 
+	exportAllButton_ = new QPushButton(T("ReplayPro.ExportAll"), selectionPanel_);
+	exportAllButton_->setCursor(Qt::PointingHandCursor);
+	selectionLayout->addWidget(exportAllButton_);
+
 	bodyRow->addWidget(selectionPanel_);
 
 	connect(exportSeparateButton_, &QPushButton::clicked, this,
 		[this]() { exportSelections(REPLAY_EXPORT_MODE_SEPARATE); });
 	connect(exportMergeButton_, &QPushButton::clicked, this,
 		[this]() { exportSelections(REPLAY_EXPORT_MODE_MERGE); });
+	connect(exportAllButton_, &QPushButton::clicked, this, [this]() { exportAll(); });
 
 	setPanelCollapsed(false);
 	updateControls();
@@ -937,11 +989,20 @@ void ReplayDock::loadLimits()
 	if (!config)
 		return;
 
-	const int saved = config_get_int(config, "obs-replay-pro", "max_time_sec");
-	if (saved <= 0)
-		return;
+	int limit = config_get_int(config, "obs-replay-pro", "max_time_sec");
+	if (limit <= 0) {
+		/* No value saved yet: start from the duration the native replay buffer
+		 * uses in this profile, so both features cover the same window. */
+		const char *mode = config_get_string(config, "Output", "Mode");
+		const bool advanced = mode && strcmp(mode, "Advanced") == 0;
+		limit = config_get_int(config, advanced ? "AdvOut" : "SimpleOutput", "RecRBTime");
+		if (limit <= 0)
+			limit = config_get_int(config, advanced ? "SimpleOutput" : "AdvOut", "RecRBTime");
+	}
+	if (limit <= 0)
+		limit = 60;
 
-	maxTimeSpin_->setValue(std::clamp(saved, maxTimeSpin_->minimum(), maxTimeSpin_->maximum()));
+	maxTimeSpin_->setValue(std::clamp(limit, maxTimeSpin_->minimum(), maxTimeSpin_->maximum()));
 	timeline_->setMaxDuration((qint64)maxTimeSpin_->value() * 1000000);
 }
 
@@ -1334,16 +1395,30 @@ void ReplayDock::seekTo(qint64 usec)
 	requestPreview(usec);
 }
 
+void ReplayDock::seekToKeyframe(bool forward)
+{
+	if (!output_ || !bufferActive_)
+		return;
+
+	uint8_t stack[512];
+	calldata_t cd;
+	calldata_init_fixed(&cd, stack, sizeof(stack));
+	calldata_set_int(&cd, "time_usec", playhead_);
+	proc_handler_call(obs_output_get_proc_handler(output_),
+			  forward ? REPLAY_PROC_FIND_NEXT_KEYFRAME : REPLAY_PROC_FIND_PREV_KEYFRAME, &cd);
+	const long long ordinal = calldata_int(&cd, "ordinal");
+	const qint64 dts = (qint64)calldata_int(&cd, "dts_usec");
+	calldata_free(&cd);
+
+	if (ordinal == REPLAY_INVALID_ORDINAL)
+		return;
+
+	stopPlayback();
+	seekTo(std::clamp<qint64>(dts, bufferStart_, bufferEnd_));
+}
+
 void ReplayDock::exportSelections(int mode)
 {
-	if (!output_)
-		return;
-
-	if (!obs_output_active(output_)) {
-		exportStatusLabel_->setText(T("ReplayPro.ExportInactive"));
-		return;
-	}
-
 	const QVector<ReplaySelection> &selections = timeline_->selections();
 	if (selections.isEmpty())
 		return;
@@ -1355,11 +1430,36 @@ void ReplayDock::exportSelections(int mode)
 		ranges.push_back(selection.endUsec);
 	}
 
+	exportRanges(ranges, mode);
+}
+
+void ReplayDock::exportAll()
+{
+	if (bufferEnd_ <= bufferStart_)
+		return;
+
+	/* The whole buffered window is just a single-range export. */
+	exportRanges({bufferStart_, bufferEnd_}, REPLAY_EXPORT_MODE_SEPARATE);
+}
+
+void ReplayDock::exportRanges(const std::vector<int64_t> &ranges, int mode)
+{
+	if (!output_)
+		return;
+
+	if (!obs_output_active(output_)) {
+		exportStatusLabel_->setText(T("ReplayPro.ExportInactive"));
+		return;
+	}
+
+	if (ranges.size() < 2)
+		return;
+
 	uint8_t stack[1024];
 	calldata_t cd;
 	calldata_init_fixed(&cd, stack, sizeof(stack));
-	calldata_set_int(&cd, "count", selections.size());
-	calldata_set_ptr(&cd, "ranges", ranges.data());
+	calldata_set_int(&cd, "count", (long long)(ranges.size() / 2));
+	calldata_set_ptr(&cd, "ranges", const_cast<int64_t *>(ranges.data()));
 	calldata_set_int(&cd, "mode", mode);
 	proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_EXPORT_SELECTIONS, &cd);
 	const int result = (int)calldata_int(&cd, "result");
@@ -1435,16 +1535,23 @@ void ReplayDock::updateControls()
 		}
 		playButton_->setEnabled(bufferActive_ && bufferEnd_ > bufferStart_);
 	}
+	if (prevKeyframeButton_)
+		prevKeyframeButton_->setEnabled(bufferActive_);
+	if (nextKeyframeButton_)
+		nextKeyframeButton_->setEnabled(bufferActive_);
 
 	if (timeline_)
 		timeline_->setEnabled(bufferActive_);
 
 	const bool exporting = lastExportState_ == REPLAY_EXPORT_RUNNING;
 	const bool hasSelections = timeline_ && !timeline_->selections().isEmpty();
+	const bool multipleSelections = timeline_ && timeline_->selections().size() > 1;
 	if (exportSeparateButton_)
 		exportSeparateButton_->setEnabled(bufferActive_ && hasSelections && !exporting);
 	if (exportMergeButton_)
-		exportMergeButton_->setEnabled(bufferActive_ && hasSelections && !exporting);
+		exportMergeButton_->setEnabled(bufferActive_ && multipleSelections && !exporting);
+	if (exportAllButton_)
+		exportAllButton_->setEnabled(bufferActive_ && bufferEnd_ > bufferStart_ && !exporting);
 	if (clearButton_)
 		clearButton_->setEnabled(!hasSelections ? false : !exporting);
 }
