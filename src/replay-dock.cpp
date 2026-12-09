@@ -384,12 +384,12 @@ void ReplayDock::buildUi()
 		QFrame#Card {
 			background: rgba(255, 255, 255, 9);
 			border: 1px solid rgba(255, 255, 255, 18);
-			border-radius: 10px;
+			border-radius: 4px;
 		}
 		QPushButton {
 			background: rgba(255, 255, 255, 20);
 			border: 1px solid rgba(255, 255, 255, 26);
-			border-radius: 7px;
+			border-radius: 4px;
 			padding: 6px 14px;
 			color: #e9e9ec;
 			font-size: 12px;
@@ -487,7 +487,7 @@ void ReplayDock::buildUi()
 		QListWidget::item {
 			background: rgba(255, 255, 255, 12);
 			border: 1px solid rgba(255, 255, 255, 16);
-			border-radius: 7px;
+			border-radius: 3px;
 			padding: 8px 10px;
 			margin: 2px 0px;
 			color: #dcdce0;
