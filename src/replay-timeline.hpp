@@ -58,6 +58,7 @@ private:
 	qint64 axisEnd() const;
 	qint64 axisStart() const;
 	QRect grooveRect() const;
+	void clampZoom();
 	void drawRuler(QPainter &painter, int left, int width, int axisLine) const;
 
 	qint64 rawTimeAtPosition(int x) const;
