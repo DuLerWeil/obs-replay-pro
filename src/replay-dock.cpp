@@ -33,6 +33,7 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -333,6 +334,7 @@ public:
 	~ReplayDock() override;
 
 	void toggleBuffer();
+	bool isBufferActive() const { return output_ && obs_output_active(output_); }
 	void startBuffer();
 	void stopBuffer();
 
@@ -954,6 +956,14 @@ void ReplayDock::bindEncoders()
 	for (obs_output_t *source : sources) {
 		if (!source)
 			continue;
+
+		/* An output that is already running owns its encoders; borrowing one
+		 * would let this buffer start but starve it of frames. Fall back to a
+		 * private encoder instead. */
+		if (obs_output_active(source)) {
+			obs_output_release(source);
+			continue;
+		}
 
 		if (!video)
 			video = obs_encoder_get_ref(obs_output_get_video_encoder(source));
@@ -1727,6 +1737,11 @@ obs_hotkey_id g_startHotkey = OBS_INVALID_HOTKEY_ID;
 obs_hotkey_id g_stopHotkey = OBS_INVALID_HOTKEY_ID;
 std::string g_nativeHotkeySignature;
 
+/* OBS's native replay hotkeys are a pair: when one key is bound to both the
+ * start and the stop action, the pair acts as a toggle. Mirror that here, so a
+ * single key press is not delivered to both actions at once. */
+std::atomic<bool> g_startOwnsPress{false};
+
 struct NativeHotkeyIds {
 	obs_hotkey_id start = OBS_INVALID_HOTKEY_ID;
 	obs_hotkey_id stop = OBS_INVALID_HOTKEY_ID;
@@ -1770,12 +1785,22 @@ void appendHotkeyBindings(obs_data_array_t *dest, obs_hotkey_id id)
 
 void startBufferHotkey(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 {
-	if (!pressed)
+	/* Releasing the key ends this press, exactly like OBS's hotkey pair. */
+	if (!pressed) {
+		g_startOwnsPress = false;
 		return;
+	}
 
 	auto *dock = static_cast<ReplayDock *>(data);
-	if (!dock)
+	if (!dock || g_startOwnsPress)
 		return;
+
+	/* The same key may be bound to both actions; when the buffer is already
+	 * running the stop side owns this press instead. */
+	if (dock->isBufferActive())
+		return;
+
+	g_startOwnsPress = true;
 
 	/* Always touch the buffer on the UI thread, regardless of the thread the
 	 * hotkey callback is delivered on. */
@@ -1785,11 +1810,11 @@ void startBufferHotkey(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 
 void stopBufferHotkey(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 {
-	if (!pressed)
+	if (!pressed || g_startOwnsPress)
 		return;
 
 	auto *dock = static_cast<ReplayDock *>(data);
-	if (!dock)
+	if (!dock || !dock->isBufferActive())
 		return;
 
 	QMetaObject::invokeMethod(
