@@ -19,7 +19,6 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
-#include <QSpinBox>
 #include <QStandardPaths>
 #include <QStyle>
 #include <QTimer>
@@ -43,6 +42,25 @@ const char *const kNativeReplayStartHotkey = "OBSBasic.StartReplayBuffer";
 const char *const kNativeReplayStopHotkey = "OBSBasic.StopReplayBuffer";
 
 void syncToggleHotkeyBindings();
+
+/* The native replay buffer duration configured in the active profile. This
+ * plugin uses it verbatim as its own maximum cache time. */
+int nativeReplayBufferTimeSec()
+{
+	config_t *config = obs_frontend_get_profile_config();
+	if (!config)
+		return 60;
+
+	const char *mode = config_get_string(config, "Output", "Mode");
+	const bool advanced = mode && strcmp(mode, "Advanced") == 0;
+	int seconds = config_get_int(config, advanced ? "AdvOut" : "SimpleOutput", "RecRBTime");
+	if (seconds <= 0)
+		seconds = config_get_int(config, advanced ? "SimpleOutput" : "AdvOut", "RecRBTime");
+	if (seconds <= 0)
+		seconds = 60;
+
+	return std::clamp(seconds, 1, 24 * 60 * 60);
+}
 
 QString T(const char *key)
 {
@@ -214,9 +232,7 @@ private:
 	void buildUi();
 	void ensureOutput();
 	void bindEncoders();
-	void applyLimits();
-	void loadLimits();
-	void saveLimits();
+	void syncMaxTime();
 	void loadDockState();
 	void saveDockState();
 	void setPanelCollapsed(bool collapsed);
@@ -252,12 +268,10 @@ private:
 	QToolButton *playButton_ = nullptr;
 	QToolButton *prevKeyframeButton_ = nullptr;
 	QToolButton *nextKeyframeButton_ = nullptr;
-	QPushButton *applyButton_ = nullptr;
 	QPushButton *clearButton_ = nullptr;
 	QPushButton *exportSeparateButton_ = nullptr;
 	QPushButton *exportMergeButton_ = nullptr;
 	QPushButton *exportAllButton_ = nullptr;
-	QSpinBox *maxTimeSpin_ = nullptr;
 	QListWidget *selectionList_ = nullptr;
 	QTimer *timer_ = nullptr;
 
@@ -271,6 +285,7 @@ private:
 	bool followPlayhead_ = true;
 	bool panelCollapsed_ = false;
 	int hotkeySyncTicks_ = 0;
+	int maxTimeSec_ = -1;
 
 	uint64_t previewRequestId_ = 0;
 	qint64 lastPreviewRequestMs_ = 0;
@@ -289,7 +304,7 @@ private:
 ReplayDock::ReplayDock(QWidget *parent) : QWidget(parent)
 {
 	buildUi();
-	loadLimits();
+	syncMaxTime();
 	loadDockState();
 
 	timer_ = new QTimer(this);
@@ -607,7 +622,7 @@ void ReplayDock::buildUi()
 		updateControls();
 	});
 
-	/* Playhead clock and the buffer duration editor. */
+	/* Playhead clock; the cache duration follows the native replay buffer. */
 	auto *transportRow = new QHBoxLayout();
 	transportRow->setSpacing(8);
 
@@ -620,32 +635,12 @@ void ReplayDock::buildUi()
 	transportRow->addWidget(playheadLabel_);
 
 	transportRow->addStretch(1);
-
-	auto *limitLabel = new QLabel(T("ReplayPro.MaxTime"), this);
-	limitLabel->setObjectName("Muted");
-	transportRow->addWidget(limitLabel);
-
-	maxTimeSpin_ = new QSpinBox(this);
-	maxTimeSpin_->setRange(1, 24 * 60 * 60);
-	maxTimeSpin_->setValue(60);
-	maxTimeSpin_->setKeyboardTracking(false);
-	maxTimeSpin_->setButtonSymbols(QAbstractSpinBox::NoButtons);
-	maxTimeSpin_->setAlignment(Qt::AlignCenter);
-	maxTimeSpin_->setFixedWidth(72);
-	transportRow->addWidget(maxTimeSpin_);
-
-	applyButton_ = new QPushButton(T("ReplayPro.Apply"), this);
-	applyButton_->setObjectName("LinkButton");
-	applyButton_->setCursor(Qt::PointingHandCursor);
-	transportRow->addWidget(applyButton_);
 	root->addLayout(transportRow);
 
 	connect(powerButton_, &QToolButton::clicked, this, [this]() { toggleBuffer(); });
 	connect(playButton_, &QToolButton::clicked, this, [this]() { togglePlayback(); });
 	connect(prevKeyframeButton_, &QToolButton::clicked, this, [this]() { seekToKeyframe(false); });
 	connect(nextKeyframeButton_, &QToolButton::clicked, this, [this]() { seekToKeyframe(true); });
-	connect(applyButton_, &QPushButton::clicked, this, [this]() { applyLimits(); });
-	connect(maxTimeSpin_, &QSpinBox::valueChanged, this, [this](int) { saveLimits(); });
 	connect(panelToggleButton_, &QPushButton::clicked, this, [this]() {
 		setPanelCollapsed(!panelCollapsed_);
 		saveDockState();
@@ -730,7 +725,7 @@ void ReplayDock::ensureOutput()
 	obs_data_set_string(settings, "directory", directory.toUtf8().constData());
 	obs_data_set_string(settings, "format", "%CCYY-%MM-%DD %hh-%mm-%ss");
 	obs_data_set_string(settings, "extension", "mp4");
-	obs_data_set_int(settings, "max_time_sec", maxTimeSpin_->value());
+	obs_data_set_int(settings, "max_time_sec", maxTimeSec_);
 	output_ = obs_output_create(kOutputId, kOutputName, settings, nullptr);
 	obs_data_release(settings);
 
@@ -974,7 +969,7 @@ void ReplayDock::toggleBuffer()
 		obs_output_stop(output_);
 	} else {
 		bindEncoders();
-		applyLimits();
+		syncMaxTime();
 		followPlayhead_ = true;
 		if (!obs_output_start(output_))
 			blog(LOG_WARNING, "[obs-replay-pro] failed to start the replay buffer");
@@ -983,43 +978,27 @@ void ReplayDock::toggleBuffer()
 	updateControls();
 }
 
-void ReplayDock::loadLimits()
+void ReplayDock::syncMaxTime()
 {
-	config_t *config = obs_frontend_get_profile_config();
-	if (!config)
+	/* The maximum cache time is fully owned by the native replay buffer
+	 * settings; nothing is persisted separately by this plugin. */
+	const int seconds = nativeReplayBufferTimeSec();
+	if (seconds == maxTimeSec_)
 		return;
 
-	int limit = config_get_int(config, "obs-replay-pro", "max_time_sec");
-	if (limit <= 0) {
-		/* No value saved yet: start from the duration the native replay buffer
-		 * uses in this profile, so both features cover the same window. */
-		const char *mode = config_get_string(config, "Output", "Mode");
-		const bool advanced = mode && strcmp(mode, "Advanced") == 0;
-		limit = config_get_int(config, advanced ? "AdvOut" : "SimpleOutput", "RecRBTime");
-		if (limit <= 0)
-			limit = config_get_int(config, advanced ? "SimpleOutput" : "AdvOut", "RecRBTime");
+	maxTimeSec_ = seconds;
+
+	if (output_) {
+		uint8_t stack[512];
+		calldata_t cd;
+		calldata_init_fixed(&cd, stack, sizeof(stack));
+		calldata_set_int(&cd, "max_time_sec", maxTimeSec_);
+		proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_SET_LIMITS, &cd);
+		calldata_free(&cd);
 	}
-	if (limit <= 0)
-		limit = 60;
 
-	maxTimeSpin_->setValue(std::clamp(limit, maxTimeSpin_->minimum(), maxTimeSpin_->maximum()));
-	timeline_->setMaxDuration((qint64)maxTimeSpin_->value() * 1000000);
-}
-
-void ReplayDock::saveLimits()
-{
-	config_t *config = obs_frontend_get_profile_config();
-	if (!config)
-		return;
-
-	const int value = maxTimeSpin_->value();
-	if (config_get_int(config, "obs-replay-pro", "max_time_sec") == value)
-		return;
-
-	/* Stored in the OBS profile so the duration follows the active profile,
-	 * just like the native replay buffer settings. */
-	config_set_int(config, "obs-replay-pro", "max_time_sec", value);
-	config_save_safe(config, "tmp", nullptr);
+	timeline_->setMaxDuration((qint64)maxTimeSec_ * 1000000);
+	timeline_->resetZoom();
 }
 
 void ReplayDock::setPanelCollapsed(bool collapsed)
@@ -1056,26 +1035,6 @@ void ReplayDock::saveDockState()
 
 	config_set_bool(config, "obs-replay-pro", "selection_collapsed", panelCollapsed_);
 	config_save_safe(config, "tmp", nullptr);
-}
-
-void ReplayDock::applyLimits()
-{
-	saveLimits();
-
-	ensureOutput();
-	if (!output_)
-		return;
-
-	uint8_t stack[512];
-	calldata_t cd;
-	calldata_init_fixed(&cd, stack, sizeof(stack));
-	calldata_set_int(&cd, "max_time_sec", maxTimeSpin_->value());
-	proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_SET_LIMITS, &cd);
-	calldata_free(&cd);
-
-	/* Keep the axis preset in sync with the new limit. */
-	timeline_->setMaxDuration((qint64)maxTimeSpin_->value() * 1000000);
-	timeline_->resetZoom();
 }
 
 void ReplayDock::togglePlayback()
@@ -1151,11 +1110,12 @@ void ReplayDock::onTimer()
 
 	updateControls();
 
-	/* The native replay buffer hotkey may be rebound in the settings at any
-	 * time; refresh our inherited binding every couple of seconds. */
+	/* The native replay buffer hotkey may be rebound and its buffer duration
+	 * changed at any time; refresh both every couple of seconds. */
 	if (++hotkeySyncTicks_ >= 40) {
 		hotkeySyncTicks_ = 0;
 		syncToggleHotkeyBindings();
+		syncMaxTime();
 	}
 }
 
@@ -1173,7 +1133,7 @@ void ReplayDock::refreshBufferState()
 			bufferBytes_ = 0;
 			playhead_ = 0;
 			timeline_->setRange(0, 0);
-			timeline_->setMaxDuration((qint64)maxTimeSpin_->value() * 1000000);
+			timeline_->setMaxDuration((qint64)maxTimeSec_ * 1000000);
 			timeline_->resetZoom();
 			preview_->clearImage();
 			previewPending_ = false;
@@ -1190,7 +1150,7 @@ void ReplayDock::refreshBufferState()
 			playhead_ = 0;
 			timeline_->setRange(0, 0);
 			timeline_->setPlayhead(0);
-			timeline_->setMaxDuration((qint64)maxTimeSpin_->value() * 1000000);
+			timeline_->setMaxDuration((qint64)maxTimeSec_ * 1000000);
 			timeline_->resetZoom();
 			exportStatusLabel_->clear();
 		}
@@ -1199,7 +1159,7 @@ void ReplayDock::refreshBufferState()
 	}
 
 	if (!active) {
-		timeline_->setMaxDuration((qint64)maxTimeSpin_->value() * 1000000);
+		timeline_->setMaxDuration((qint64)maxTimeSec_ * 1000000);
 		statusLabel_->setText(T("ReplayPro.Inactive"));
 		return;
 	}
