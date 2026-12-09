@@ -15,6 +15,7 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QImage>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLinearGradient>
 #include <QListWidget>
@@ -275,6 +276,7 @@ private:
 	void exportRanges(const std::vector<int64_t> &ranges, int mode);
 	void seekToKeyframe(bool forward);
 	void rebuildSelectionList();
+	void deleteSelectedSelection();
 	void updateControls();
 	void showExportError(int error);
 
@@ -291,6 +293,7 @@ private:
 	QToolButton *prevKeyframeButton_ = nullptr;
 	QToolButton *nextKeyframeButton_ = nullptr;
 	QPushButton *clearButton_ = nullptr;
+	QToolButton *deleteSelectionButton_ = nullptr;
 	QToolButton *exportSeparateButton_ = nullptr;
 	QToolButton *exportMergeButton_ = nullptr;
 	QToolButton *exportAllButton_ = nullptr;
@@ -493,6 +496,11 @@ void ReplayDock::buildUi()
 			color: #dcdce0;
 			font-size: 12px;
 		}
+		QListWidget::item:selected {
+			background: rgba(242, 121, 61, 70);
+			border-color: rgba(242, 121, 61, 150);
+			color: #ffffff;
+		}
 		QScrollBar:vertical {
 			background: transparent;
 			width: 6px;
@@ -632,12 +640,15 @@ void ReplayDock::buildUi()
 	selectionTitle_->setObjectName("SectionTitle");
 	selectionHeader->addWidget(selectionTitle_);
 	selectionHeader->addStretch(1);
+	deleteSelectionButton_ = makeIconButton(selectionPanel_, "trash", T("ReplayPro.DeleteSelection"), 24);
+	selectionHeader->addWidget(deleteSelectionButton_);
 	clearButton_ = new QPushButton(T("ReplayPro.Clear"), selectionPanel_);
 	clearButton_->setObjectName("LinkButton");
 	clearButton_->setCursor(Qt::PointingHandCursor);
 	selectionHeader->addWidget(clearButton_);
 	selectionLayout->addLayout(selectionHeader);
 
+	connect(deleteSelectionButton_, &QToolButton::clicked, this, [this]() { deleteSelectedSelection(); });
 	connect(clearButton_, &QPushButton::clicked, this, [this]() {
 		timeline_->clearSelections();
 		rebuildSelectionList();
@@ -646,11 +657,18 @@ void ReplayDock::buildUi()
 
 	selectionList_ = new QListWidget(selectionPanel_);
 	selectionList_->setMinimumHeight(80);
-	selectionList_->setSelectionMode(QAbstractItemView::NoSelection);
-	selectionList_->setFocusPolicy(Qt::NoFocus);
+	selectionList_->setSelectionMode(QAbstractItemView::SingleSelection);
+	selectionList_->setFocusPolicy(Qt::ClickFocus);
 	selectionList_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 	selectionList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	selectionList_->installEventFilter(this);
 	selectionLayout->addWidget(selectionList_, 1);
+
+	connect(selectionList_, &QListWidget::currentRowChanged, this, [this](int row) {
+		if (timeline_)
+			timeline_->setHighlightedSelection(row);
+		updateControls();
+	});
 
 	exportStatusLabel_ = new QLabel(selectionPanel_);
 	exportStatusLabel_->setObjectName("Muted");
@@ -1027,6 +1045,14 @@ bool ReplayDock::eventFilter(QObject *watched, QEvent *event)
 {
 	if (watched == preview_ && event->type() == QEvent::Resize)
 		positionFloatingControls();
+
+	if (watched == selectionList_ && event->type() == QEvent::KeyPress) {
+		auto *key = static_cast<QKeyEvent *>(event);
+		if (key->key() == Qt::Key_Delete) {
+			deleteSelectedSelection();
+			return true;
+		}
+	}
 
 	return QWidget::eventFilter(watched, event);
 }
@@ -1469,12 +1495,16 @@ void ReplayDock::rebuildSelectionList()
 	if (!selectionList_)
 		return;
 
+	/* Clearing the list resets the current row, which would drop the emphasis on
+	 * the axis; remember it first so it can be restored below. */
+	const int highlighted = timeline_ ? timeline_->highlightedSelection() : -1;
 	selectionList_->clear();
 
 	const QVector<ReplaySelection> &selections = timeline_->selections();
 	selectionTitle_->setText(QStringLiteral("%1  %2").arg(T("ReplayPro.Selections"), QString::number(selections.size())));
 
 	if (selections.isEmpty()) {
+		timeline_->setHighlightedSelection(-1);
 		auto *item = new QListWidgetItem(T("ReplayPro.NoSelections"), selectionList_);
 		item->setFlags(Qt::NoItemFlags);
 		item->setForeground(QColor(255, 255, 255, 90));
@@ -1485,12 +1515,40 @@ void ReplayDock::rebuildSelectionList()
 		const ReplaySelection &selection = selections.at(i);
 		const qint64 start = qMax<qint64>(0, selection.startUsec - bufferStart_);
 		const qint64 end = qMax<qint64>(0, selection.endUsec - bufferStart_);
-		selectionList_->addItem(T("ReplayPro.Selection")
-						.arg(i + 1)
-						.arg(formatDuration(start))
-						.arg(formatDuration(end))
-						.arg(formatDuration(end - start)));
+		auto *item = new QListWidgetItem(T("ReplayPro.Selection")
+							 .arg(i + 1)
+							 .arg(formatDuration(start))
+							 .arg(formatDuration(end))
+							 .arg(formatDuration(end - start)),
+						 selectionList_);
+
+		QPixmap swatch(10, 10);
+		swatch.fill(Qt::transparent);
+		QPainter painter(&swatch);
+		painter.setRenderHint(QPainter::Antialiasing, true);
+		painter.setPen(Qt::NoPen);
+		painter.setBrush(timeline_->selectionColor(i));
+		painter.drawRoundedRect(QRectF(0, 0, 10, 10), 2, 2);
+		painter.end();
+		item->setIcon(QIcon(swatch));
 	}
+
+	if (highlighted >= 0 && highlighted < selections.size())
+		selectionList_->setCurrentRow(highlighted);
+}
+
+void ReplayDock::deleteSelectedSelection()
+{
+	if (!selectionList_ || !timeline_)
+		return;
+
+	const int row = selectionList_->currentRow();
+	if (row < 0 || row >= timeline_->selections().size())
+		return;
+
+	timeline_->removeSelection(row);
+	rebuildSelectionList();
+	updateControls();
 }
 
 void ReplayDock::updateControls()
@@ -1532,6 +1590,9 @@ void ReplayDock::updateControls()
 		exportAllButton_->setEnabled(bufferActive_ && bufferEnd_ > bufferStart_ && !exporting);
 	if (clearButton_)
 		clearButton_->setEnabled(!hasSelections ? false : !exporting);
+	if (deleteSelectionButton_)
+		deleteSelectionButton_->setEnabled(hasSelections && !exporting && selectionList_ &&
+						   selectionList_->currentRow() >= 0);
 }
 
 void ReplayDock::showExportError(int error)

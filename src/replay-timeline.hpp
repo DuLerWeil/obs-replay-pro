@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QColor>
 #include <QVector>
 #include <QWidget>
 
@@ -31,6 +32,14 @@ public:
 	const QVector<ReplaySelection> &selections() const { return selections_; }
 	void setSelections(const QVector<ReplaySelection> &selections);
 	void clearSelections();
+	void removeSelection(int index);
+	/* Every selection keeps a stable colour of its own, shared by the axis band
+	 * and the entry in the dock's list. */
+	QColor selectionColor(int index) const;
+	/* The selection drawn with an emphasis outline, driven by the list's current
+	 * row. -1 means none. */
+	void setHighlightedSelection(int index);
+	int highlightedSelection() const { return highlightedIndex_; }
 	/* Snaps the nearest end of the last selection to the given time, the way a
 	 * double click on the playhead marker works in the replay panel. */
 	void moveSelectionEndpoint(qint64 usec);
@@ -90,6 +99,7 @@ private:
 	QVector<ReplaySelection> selections_;
 
 	int hoverIndex_ = -1;
+	int highlightedIndex_ = -1;
 	bool scrubbing_ = false;
 	bool draggingSelection_ = false;
 	bool selectionFollowsLive_ = false;

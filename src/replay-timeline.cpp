@@ -31,6 +31,14 @@ constexpr qint64 kMinZoomSpan = 2000000;
 const QColor kAccent(242, 121, 61);
 const QColor kTickColor(91, 98, 115);
 
+/* Distinct band colours cycled over the selections. They are picked to stay
+ * readable on the dark groove and to remain distinguishable from each other. */
+const QColor kSelectionPalette[] = {
+	QColor(242, 121, 61),  QColor(79, 163, 255),  QColor(82, 210, 115),  QColor(217, 107, 255),
+	QColor(255, 210, 79),  QColor(255, 107, 107), QColor(79, 214, 214),  QColor(255, 158, 203),
+};
+constexpr int kSelectionPaletteSize = int(sizeof(kSelectionPalette) / sizeof(kSelectionPalette[0]));
+
 QString timelineText(const char *key)
 {
 	return QString::fromUtf8(obs_module_text(key));
@@ -223,12 +231,50 @@ void ReplayTimeline::resetZoom()
 void ReplayTimeline::setSelections(const QVector<ReplaySelection> &selections)
 {
 	selections_ = selections;
+	if (highlightedIndex_ >= selections_.size())
+		highlightedIndex_ = -1;
 	update();
+}
+
+QColor ReplayTimeline::selectionColor(int index) const
+{
+	return kSelectionPalette[((index % kSelectionPaletteSize) + kSelectionPaletteSize) % kSelectionPaletteSize];
+}
+
+void ReplayTimeline::setHighlightedSelection(int index)
+{
+	index = (index >= 0 && index < selections_.size()) ? index : -1;
+	if (highlightedIndex_ == index)
+		return;
+
+	highlightedIndex_ = index;
+	update();
+}
+
+void ReplayTimeline::removeSelection(int index)
+{
+	if (index < 0 || index >= selections_.size())
+		return;
+
+	selections_.remove(index);
+	if (highlightedIndex_ == index)
+		highlightedIndex_ = -1;
+	else if (highlightedIndex_ > index)
+		--highlightedIndex_;
+
+	if (selectionFollowsLive_ && selections_.isEmpty())
+		selectionFollowsLive_ = false;
+	if (hoverIndex_ >= selections_.size())
+		hoverIndex_ = -1;
+
+	update();
+	notifySelectionChanged();
 }
 
 void ReplayTimeline::clearSelections()
 {
 	selectionFollowsLive_ = false;
+	highlightedIndex_ = -1;
 	if (selections_.isEmpty()) {
 		return;
 	}
@@ -508,6 +554,8 @@ void ReplayTimeline::moveSelectionEndpoint(qint64 usec)
 
 void ReplayTimeline::notifySelectionChanged()
 {
+	if (highlightedIndex_ >= selections_.size())
+		highlightedIndex_ = -1;
 	if (onSelectionsChanged_) {
 		onSelectionsChanged_();
 	}
@@ -562,13 +610,21 @@ void ReplayTimeline::paintEvent(QPaintEvent *event)
 			const int left = positionAtTime(selection.startUsec);
 			const int right = positionAtTime(selection.endUsec);
 			const bool hovered = i == hoverIndex_;
+			const bool highlighted = i == highlightedIndex_;
 
-			QColor band = kAccent;
-			band.setAlpha(hovered ? 118 : 78);
+			QColor band = selectionColor(i);
+			band.setAlpha(highlighted ? 190 : (hovered ? 118 : 78));
+			const QRectF rect(left + 1, axis - kSelectionHeight / 2.0,
+					  std::max(1, right - left - 2), kSelectionHeight);
 			painter.setPen(Qt::NoPen);
 			painter.setBrush(band);
-			painter.drawRect(
-				QRectF(left + 1, axis - kSelectionHeight / 2.0, std::max(1, right - left - 2), kSelectionHeight));
+			painter.drawRect(rect);
+
+			if (highlighted) {
+				painter.setPen(QPen(QColor(255, 255, 255, 220), 1));
+				painter.setBrush(Qt::NoBrush);
+				painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5));
+			}
 		}
 	}
 

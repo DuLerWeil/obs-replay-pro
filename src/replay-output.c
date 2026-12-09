@@ -60,7 +60,7 @@ static inline void replay_clear(struct ffmpeg_muxer *stream)
 }
 
 struct replay_retire {
-	replay_buffer_retired_t cache;
+	replay_buffer_cache_t *cache;
 	replay_buffer_player_t *player;
 	replay_buffer_frame_decoder_t *decoder;
 };
@@ -70,11 +70,11 @@ static void *replay_retire_thread(void *data)
 	struct replay_retire *retire = data;
 
 	/* Runs off the encoder thread: the player/decoder threads may still be
-	 * winding down, and freeing the packet blocks hands back what can be
-	 * gigabytes of memory. */
+	 * winding down, and the cache is torn down as a whole, so stopping hands
+	 * back every packet block in one go instead of trimming GOP by GOP. */
 	replay_buffer_player_destroy(retire->player);
 	replay_buffer_frame_decoder_destroy(retire->decoder);
-	replay_buffer_retired_free(&retire->cache);
+	replay_buffer_cache_destroy(retire->cache);
 	bfree(retire);
 	return NULL;
 }
@@ -87,21 +87,17 @@ static void replay_join_retire(struct ffmpeg_muxer *stream)
 	}
 }
 
-/* Releasing a full 30 minute buffer means walking every packet and returning
- * every block. Doing that inline in the encoded-packet callback stalled the
- * encoder thread until the whole cache was gone, which made stopping feel like
- * a hang. Detach the stored packets (and the preview player/decoder) under the
- * replay lock, then reclaim them on a detached thread; the cache object stays
- * valid and empty so a quick stop/start does not have to wait. */
+/* Stopping releases the cache as a whole instead of trimming it GOP by GOP or
+ * block by block. Detach the cache object (along with the preview
+ * player/decoder) under the replay lock, then destroy it as a unit on a
+ * detached thread so the encoder thread never walks a long packet history.
+ * Readers resolve the pointer under the same lock, and a later start creates a
+ * fresh cache. */
 static void replay_retire_buffer(struct ffmpeg_muxer *stream)
 {
 	/* The previous retire finishes long before this one starts; join it so the
 	 * thread handle can be reused. */
 	replay_join_retire(stream);
-
-	struct replay_retire *retire = bzalloc(sizeof(*retire));
-	replay_buffer_retired_t detached;
-	memset(&detached, 0, sizeof(detached));
 
 	if (stream->replay_mutex_initialized) {
 		pthread_mutex_lock(&stream->replay_mutex);
@@ -119,8 +115,10 @@ static void replay_retire_buffer(struct ffmpeg_muxer *stream)
 	stream->max_time = 0;
 	stream->save_ts = 0;
 
+	replay_buffer_cache_t *cache = stream->replay_cache;
 	replay_buffer_player_t *player = stream->player;
 	replay_buffer_frame_decoder_t *decoder = stream->frame_decoder;
+	stream->replay_cache = NULL;
 	stream->player = NULL;
 	stream->frame_decoder = NULL;
 
@@ -128,19 +126,20 @@ static void replay_retire_buffer(struct ffmpeg_muxer *stream)
 		pthread_mutex_unlock(&stream->replay_mutex);
 	}
 
-	/* Takes the cache lock for a moment only; the store itself is released
-	 * later without any lock. */
-	replay_buffer_cache_steal(stream->replay_cache, &detached);
+	if (!cache && !player && !decoder) {
+		return;
+	}
 
+	struct replay_retire *retire = bzalloc(sizeof(*retire));
 	if (!retire) {
 		/* Out of memory: reclaim in place rather than leak. */
 		replay_buffer_player_destroy(player);
 		replay_buffer_frame_decoder_destroy(decoder);
-		replay_buffer_retired_free(&detached);
+		replay_buffer_cache_destroy(cache);
 		return;
 	}
 
-	retire->cache = detached;
+	retire->cache = cache;
 	retire->player = player;
 	retire->decoder = decoder;
 
@@ -1242,9 +1241,19 @@ static bool replay_start(void *data)
 	stream->max_time = obs_data_get_int(s, "max_time_sec") * 1000000LL;
 	obs_data_release(s);
 
-	replay_buffer_cache_set_limits(stream->replay_cache, stream->max_time);
-
 	pthread_mutex_lock(&stream->replay_mutex);
+
+	/* Stopping released the whole cache; a new session starts from a fresh
+	 * one. */
+	if (!stream->replay_cache) {
+		stream->replay_cache = replay_buffer_cache_create(0);
+	}
+	if (!stream->replay_cache) {
+		pthread_mutex_unlock(&stream->replay_mutex);
+		return false;
+	}
+
+	replay_buffer_cache_set_limits(stream->replay_cache, stream->max_time);
 	replay_buffer_player_destroy(stream->player);
 	replay_buffer_frame_decoder_destroy(stream->frame_decoder);
 	stream->frame_decoder =
