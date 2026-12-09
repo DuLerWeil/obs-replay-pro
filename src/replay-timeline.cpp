@@ -148,8 +148,31 @@ void ReplayTimeline::setRange(qint64 startUsec, qint64 endUsec)
 
 	/* A selection that ends at "now" keeps ending at "now": the buffer rolled
 	 * forward, so the right side has to move with it. */
-	if (selectionFollowsLive_ && !selections_.isEmpty()) {
-		updateLiveSelection();
+	if (selectionFollowsLive_) {
+		if (selections_.isEmpty()) {
+			selectionFollowsLive_ = false;
+		} else {
+			updateLiveSelection();
+		}
+	}
+
+	/* Fixed clips follow the same rule replay-panel uses: clamp them into the
+	 * window and drop whatever the rolled-out history no longer covers. */
+	bool dropped = false;
+	for (int i = selections_.size() - 1; i >= 0; --i) {
+		ReplaySelection &selection = selections_[i];
+		selection.startUsec = std::clamp(selection.startUsec, rangeStart_, rangeEnd_);
+		selection.endUsec = std::clamp(selection.endUsec, rangeStart_, rangeEnd_);
+		if (selection.endUsec - selection.startUsec < kMinSelectionUsec) {
+			selections_.remove(i);
+			dropped = true;
+		}
+	}
+	if (hoverIndex_ >= selections_.size()) {
+		hoverIndex_ = -1;
+	}
+	if (dropped) {
+		notifySelectionChanged();
 	}
 
 	update();
@@ -594,11 +617,6 @@ void ReplayTimeline::paintEvent(QPaintEvent *event)
 
 void ReplayTimeline::mousePressEvent(QMouseEvent *event)
 {
-	if (rangeEnd_ <= rangeStart_) {
-		QWidget::mousePressEvent(event);
-		return;
-	}
-
 	/* The right button belongs to the double-click gestures: swallow the press so
 	 * the following MouseButtonDblClick still arrives with both clicks intact and
 	 * without disturbing the playhead. */
@@ -614,19 +632,33 @@ void ReplayTimeline::mousePressEvent(QMouseEvent *event)
 		return;
 	}
 
+	if (rangeEnd_ <= rangeStart_) {
+		/* The empty scale has no moment to seek to; keep the press away from the
+		 * preview underneath. */
+		event->accept();
+		return;
+	}
+
 	hoverIndex_ = -1;
 	positionBeforePress_ = playhead_;
 	positionPressMoved_ = true;
 	pressHitMarker_ = playheadHit(event->pos());
 
 	if (event->modifiers() & Qt::ShiftModifier) {
-		/* Shift drags a selection: reshape the one that still runs to the live
-		 * edge, otherwise start a fresh clip at this point. */
+		/* Shift drags a clip: one that still ends at the live edge moves its start
+		 * right away, so a Shift click without a drag works like replay-panel.
+		 * Otherwise a fresh clip begins here. */
 		draggingSelection_ = true;
 		dragAnchor_ = timeAtPosition(event->pos().x());
 		positionPressMoved_ = false;
+		pressHitMarker_ = false;
 
-		if (!(selectionFollowsLive_ && !selections_.isEmpty())) {
+		if (selectionFollowsLive_ && !selections_.isEmpty()) {
+			ReplaySelection &selection = selections_.last();
+			selection.startUsec = std::min(dragAnchor_, rangeEnd_);
+			selection.endUsec = rangeEnd_;
+			notifySelectionChanged();
+		} else {
 			selections_.append(ReplaySelection{dragAnchor_, dragAnchor_});
 			selectionFollowsLive_ = false;
 		}
@@ -791,13 +823,19 @@ void ReplayTimeline::mouseDoubleClickEvent(QMouseEvent *event)
 	const qint64 time = timeAtPosition(event->pos().x());
 
 	if (event->button() == Qt::LeftButton) {
-		/* Start a clip here and let it run to the live edge. */
+		/* Start a clip here and let it run to the live edge. A clip that already
+		 * runs to that edge is reused, so repeated double clicks do not stack
+		 * copies of the same live-following range. */
 		if (rangeEnd_ - time < kMinSelectionUsec) {
 			event->accept();
 			return;
 		}
 
-		selections_.append(ReplaySelection{time, rangeEnd_});
+		if (selectionFollowsLive_ && !selections_.isEmpty()) {
+			selections_.last() = ReplaySelection{time, rangeEnd_};
+		} else {
+			selections_.append(ReplaySelection{time, rangeEnd_});
+		}
 		selectionFollowsLive_ = true;
 	} else if (event->button() == Qt::RightButton) {
 		/* End the last clip here, or start one from the buffer's beginning. */
