@@ -652,8 +652,13 @@ void ReplayDock::buildUi()
 	selectionList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	selectionLayout->addWidget(selectionList_, 1);
 
-	/* Save actions live at the bottom of the selections list so they are next to
-	 * the ranges they operate on. */
+	exportStatusLabel_ = new QLabel(selectionPanel_);
+	exportStatusLabel_->setObjectName("Muted");
+	exportStatusLabel_->setWordWrap(true);
+	selectionLayout->addWidget(exportStatusLabel_);
+
+	/* Save actions sit flush with the bottom edge of the selections panel, right
+	 * beneath the ranges they operate on. */
 	auto *exportRow = new QHBoxLayout();
 	exportRow->setSpacing(6);
 	exportRow->addStretch(1);
@@ -667,11 +672,6 @@ void ReplayDock::buildUi()
 	exportRow->addWidget(exportAllButton_);
 	exportRow->addStretch(1);
 	selectionLayout->addLayout(exportRow);
-
-	exportStatusLabel_ = new QLabel(selectionPanel_);
-	exportStatusLabel_->setObjectName("Muted");
-	exportStatusLabel_->setWordWrap(true);
-	selectionLayout->addWidget(exportStatusLabel_);
 
 	bodyRow->addWidget(selectionPanel_);
 
