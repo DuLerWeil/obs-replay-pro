@@ -5,6 +5,7 @@
 
 #include <obs-frontend-api.h>
 #include <obs-module.h>
+#include <util/config-file.h>
 #include <util/platform.h>
 
 #include <QDir>
@@ -26,6 +27,8 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <cstring>
+#include <string>
 #include <vector>
 
 namespace {
@@ -672,42 +675,185 @@ void ReplayDock::ensureOutput()
 	bindEncoders();
 }
 
+static bool encoderRegistered(const char *id)
+{
+	const char *registered = nullptr;
+	for (size_t i = 0; obs_enum_encoder_types(i, &registered); i++) {
+		if (registered && strcmp(registered, id) == 0)
+			return true;
+	}
+	return false;
+}
+
+/* Maps the simple-output encoder names OBS stores in the profile to the real
+ * encoder ids. Hardware encoders are preferred so the buffer costs as little
+ * CPU as OBS' own replay buffer. */
+static const char *simpleVideoEncoderId(const char *name)
+{
+	if (!name || !*name)
+		return "obs_x264";
+
+	auto pick = [](const char *primary, const char *secondary) {
+		if (encoderRegistered(primary))
+			return primary;
+		if (secondary && encoderRegistered(secondary))
+			return secondary;
+		return "obs_x264";
+	};
+
+	if (strcmp(name, "x264") == 0 || strcmp(name, "x264_lowcpu") == 0)
+		return "obs_x264";
+	if (strcmp(name, "nvenc") == 0)
+		return pick("obs_nvenc_h264_tex", "ffmpeg_nvenc");
+	if (strcmp(name, "nvenc_hevc") == 0)
+		return pick("obs_nvenc_hevc_tex", "ffmpeg_hevc_nvenc");
+	if (strcmp(name, "nvenc_av1") == 0)
+		return pick("obs_nvenc_av1_tex", "ffmpeg_av1_nvenc");
+	if (strcmp(name, "qsv") == 0)
+		return pick("obs_qsv11_v2", "obs_qsv11");
+	if (strcmp(name, "qsv_av1") == 0)
+		return pick("obs_qsv11_av1", nullptr);
+	if (strcmp(name, "amd") == 0)
+		return pick("h264_texture_amf", nullptr);
+	if (strcmp(name, "amd_hevc") == 0)
+		return pick("h265_texture_amf", nullptr);
+	if (strcmp(name, "amd_av1") == 0)
+		return pick("av1_texture_amf", nullptr);
+	if (strcmp(name, "apple_h264") == 0)
+		return pick("com.apple.videotoolbox.videoencoder.ave.avc", nullptr);
+	if (strcmp(name, "apple_hevc") == 0)
+		return pick("com.apple.videotoolbox.videoencoder.ave.hevc", nullptr);
+
+	return "obs_x264";
+}
+
+static obs_data_t *loadProfileEncoderSettings(const char *fileName)
+{
+	char *profilePath = obs_frontend_get_current_profile_path();
+	if (!profilePath)
+		return nullptr;
+
+	char *json = os_quick_read_utf8_file((std::string(profilePath) + "/" + fileName).c_str());
+	bfree(profilePath);
+	if (!json)
+		return nullptr;
+
+	obs_data_t *settings = obs_data_create_from_json(json);
+	bfree(json);
+	return settings;
+}
+
+/* Builds the video encoder OBS itself would use for recording, so plugins get
+ * the same hardware acceleration instead of a private software x264 instance.
+ * Returns nullptr when the profile cannot describe an encoder. */
+static obs_encoder_t *createProfileVideoEncoder()
+{
+	config_t *config = obs_frontend_get_profile_config();
+	if (!config)
+		return nullptr;
+
+	const char *mode = config_get_string(config, "Output", "Mode");
+	const bool advanced = mode && strcmp(mode, "Advanced") == 0;
+
+	std::string encoderId;
+	const char *settingsFile = nullptr;
+
+	if (advanced) {
+		const char *rec = config_get_string(config, "AdvOut", "RecEncoder");
+		if (rec && *rec && strcmp(rec, "none") != 0) {
+			encoderId = rec;
+			settingsFile = "recordEncoder.json";
+		} else {
+			const char *stream = config_get_string(config, "AdvOut", "Encoder");
+			if (!stream || !*stream)
+				return nullptr;
+			encoderId = stream;
+			settingsFile = "streamEncoder.json";
+		}
+	} else {
+		const char *quality = config_get_string(config, "SimpleOutput", "RecQuality");
+		const bool useStream = quality && strcmp(quality, "Stream") == 0;
+		const char *name = config_get_string(config, "SimpleOutput", useStream ? "StreamEncoder" : "RecEncoder");
+		encoderId = simpleVideoEncoderId(name);
+	}
+
+	if (!encoderRegistered(encoderId.c_str()))
+		return nullptr;
+
+	obs_data_t *settings = settingsFile ? loadProfileEncoderSettings(settingsFile) : nullptr;
+	if (!settings) {
+		settings = obs_data_create();
+		obs_data_t *defaults = obs_encoder_defaults(encoderId.c_str());
+		if (defaults) {
+			obs_data_apply(settings, defaults);
+			obs_data_release(defaults);
+		}
+
+		if (!advanced) {
+			obs_data_set_string(settings, "rate_control", "CBR");
+			int bitrate = config_get_int(config, "SimpleOutput", "VBitrate");
+			obs_data_set_int(settings, "bitrate", bitrate > 0 ? bitrate : 8000);
+		}
+	}
+
+	obs_encoder_t *encoder =
+		obs_video_encoder_create(encoderId.c_str(), "obs-replay-pro-video", settings, nullptr);
+	obs_data_release(settings);
+
+	if (encoder)
+		blog(LOG_INFO, "[obs-replay-pro] created video encoder '%s' from the OBS profile", encoderId.c_str());
+
+	return encoder;
+}
+
 /* Reuses the encoders of a running OBS output when there is one, so the buffer
  * records in exactly the format OBS is already producing (H.264/HEVC/AV1 and
- * the matching audio codec). Falls back to a private x264/AAC pair when OBS
- * has no output active. The preview decoder reads the codec from whichever
- * encoder ends up bound, so it always matches the encoded packets. */
+ * the matching audio codec). When no output is active the encoder configured
+ * in the OBS profile is created instead, so hardware encoding keeps the buffer
+ * as cheap as OBS' native replay buffer. A private x264/AAC pair is only used
+ * as a last resort. The preview decoder reads the codec from whichever encoder
+ * ends up bound, so it always matches the encoded packets. */
 void ReplayDock::bindEncoders()
 {
 	obs_encoder_t *video = nullptr;
 	obs_encoder_t *audio = nullptr;
 
-	obs_output_t *source = obs_frontend_get_recording_output();
-	if (!source)
-		source = obs_frontend_get_streaming_output();
+	obs_output_t *sources[] = {obs_frontend_get_recording_output(), obs_frontend_get_streaming_output(),
+				   obs_frontend_get_replay_buffer_output()};
+	for (obs_output_t *source : sources) {
+		if (!source)
+			continue;
 
-	if (source) {
-		video = obs_encoder_get_ref(obs_output_get_video_encoder(source));
-		audio = obs_encoder_get_ref(obs_output_get_audio_encoder(source, 0));
+		if (!video)
+			video = obs_encoder_get_ref(obs_output_get_video_encoder(source));
+		if (!audio)
+			audio = obs_encoder_get_ref(obs_output_get_audio_encoder(source, 0));
 		obs_output_release(source);
+
+		if (video && audio)
+			break;
 	}
 
 	if (video) {
 		const char *codec = obs_encoder_get_codec(video);
 		blog(LOG_INFO, "[obs-replay-pro] using the OBS output video encoder (%s)", codec ? codec : "unknown");
 	} else {
-		obs_data_t *videoSettings = obs_data_create();
-		obs_data_set_string(videoSettings, "rate_control", "CBR");
-		obs_data_set_int(videoSettings, "bitrate", 8000);
-		obs_data_set_int(videoSettings, "keyint_sec", 2);
-		obs_data_set_string(videoSettings, "preset", "veryfast");
-		video = obs_video_encoder_create("obs_x264", "obs-replay-pro-video", videoSettings, nullptr);
-		obs_data_release(videoSettings);
+		video = createProfileVideoEncoder();
+		if (!video) {
+			blog(LOG_WARNING, "[obs-replay-pro] no usable OBS encoder found, falling back to x264");
+			obs_data_t *videoSettings = obs_data_create();
+			obs_data_set_string(videoSettings, "rate_control", "CBR");
+			obs_data_set_int(videoSettings, "bitrate", 8000);
+			obs_data_set_int(videoSettings, "keyint_sec", 2);
+			obs_data_set_string(videoSettings, "preset", "veryfast");
+			video = obs_video_encoder_create("obs_x264", "obs-replay-pro-video", videoSettings, nullptr);
+			obs_data_release(videoSettings);
+		}
 
 		if (video)
 			obs_encoder_set_video(video, obs_get_video());
 		else
-			blog(LOG_WARNING, "[obs-replay-pro] failed to create the x264 encoder");
+			blog(LOG_WARNING, "[obs-replay-pro] failed to create the video encoder");
 	}
 
 	if (audio) {
