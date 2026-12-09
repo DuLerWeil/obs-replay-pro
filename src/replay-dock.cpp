@@ -834,7 +834,7 @@ void ReplayDock::onTimer()
 	} else if (previewPending_) {
 		updatePreviewFrame();
 	} else if (bufferActive_ && bufferEnd_ > bufferStart_ && isVisible()) {
-		const qint64 now = (qint64)os_gettime_ms();
+		const qint64 now = (qint64)(os_gettime_ns() / 1000000);
 		if (now - lastPreviewRequestMs_ >= 500) {
 			lastPreviewRequestMs_ = now;
 			requestPreview(followPlayhead_ ? bufferEnd_ : playhead_);
