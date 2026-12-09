@@ -544,8 +544,8 @@ void ReplayDock::buildUi()
 	panelToggleButton_->setToolTip(T("ReplayPro.ToggleSelections"));
 	panelToggleButton_->raise();
 
-	/* Timeline card: the axis keeps its ruler and markers, while the transport
-	 * and the three save actions share one compact icon row underneath it. */
+	/* Timeline card: the axis keeps its ruler and markers, with the transport
+	 * buttons on a compact icon row underneath it. */
 	auto *timelineCard = new QFrame(this);
 	timelineCard->setObjectName("Card");
 	auto *timelineLayout = new QVBoxLayout(timelineCard);
@@ -555,12 +555,8 @@ void ReplayDock::buildUi()
 	timeline_ = new ReplayTimeline(timelineCard);
 	timelineLayout->addWidget(timeline_);
 
-	auto *timelineControls = new QHBoxLayout();
-	timelineControls->setSpacing(6);
-	timelineControls->addStretch(1);
-
-	auto addIconButton = [&](const char *icon, const QString &tip, int size) {
-		auto *button = new QToolButton(timelineCard);
+	auto makeIconButton = [](QWidget *parent, const char *icon, const QString &tip, int size) {
+		auto *button = new QToolButton(parent);
 		button->setObjectName(size >= 32 ? "PlayButton" : "TransportButton");
 		button->setFixedSize(size, size);
 		button->setIconSize(QSize(size >= 32 ? 16 : 14, size >= 32 ? 16 : 14));
@@ -568,20 +564,20 @@ void ReplayDock::buildUi()
 		button->setCursor(Qt::PointingHandCursor);
 		button->setFocusPolicy(Qt::NoFocus);
 		button->setToolTip(tip);
-		timelineControls->addWidget(button);
 		return button;
 	};
 
-	prevKeyframeButton_ = addIconButton("media_previous", T("ReplayPro.PrevKeyframe"), 28);
-	playButton_ = addIconButton("media_play", T("ReplayPro.Play"), 34);
-	nextKeyframeButton_ = addIconButton("media_next", T("ReplayPro.NextKeyframe"), 28);
+	auto *timelineControls = new QHBoxLayout();
+	timelineControls->setSpacing(6);
+	timelineControls->addStretch(1);
 
-	timelineControls->addSpacing(8);
+	prevKeyframeButton_ = makeIconButton(timelineCard, "media_previous", T("ReplayPro.PrevKeyframe"), 28);
+	playButton_ = makeIconButton(timelineCard, "media_play", T("ReplayPro.Play"), 34);
+	nextKeyframeButton_ = makeIconButton(timelineCard, "media_next", T("ReplayPro.NextKeyframe"), 28);
 
-	exportSeparateButton_ = addIconButton("replay-save-selection", T("ReplayPro.ExportSeparate"), 28);
-	exportMergeButton_ = addIconButton("replay-save-merge", T("ReplayPro.ExportMerge"), 28);
-	exportAllButton_ = addIconButton("replay-save-all", T("ReplayPro.ExportAll"), 28);
-
+	timelineControls->addWidget(prevKeyframeButton_);
+	timelineControls->addWidget(playButton_);
+	timelineControls->addWidget(nextKeyframeButton_);
 	timelineControls->addStretch(1);
 	timelineLayout->addLayout(timelineControls);
 	root->addWidget(timelineCard);
@@ -655,6 +651,22 @@ void ReplayDock::buildUi()
 	selectionList_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 	selectionList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	selectionLayout->addWidget(selectionList_, 1);
+
+	/* Save actions live at the bottom of the selections list so they are next to
+	 * the ranges they operate on. */
+	auto *exportRow = new QHBoxLayout();
+	exportRow->setSpacing(6);
+	exportRow->addStretch(1);
+
+	exportSeparateButton_ = makeIconButton(selectionPanel_, "replay-save-selection", T("ReplayPro.ExportSeparate"), 28);
+	exportMergeButton_ = makeIconButton(selectionPanel_, "replay-save-merge", T("ReplayPro.ExportMerge"), 28);
+	exportAllButton_ = makeIconButton(selectionPanel_, "replay-save-all", T("ReplayPro.ExportAll"), 28);
+
+	exportRow->addWidget(exportSeparateButton_);
+	exportRow->addWidget(exportMergeButton_);
+	exportRow->addWidget(exportAllButton_);
+	exportRow->addStretch(1);
+	selectionLayout->addLayout(exportRow);
 
 	exportStatusLabel_ = new QLabel(selectionPanel_);
 	exportStatusLabel_->setObjectName("Muted");
@@ -993,7 +1005,7 @@ void ReplayDock::setPanelCollapsed(bool collapsed)
 		selectionPanel_->setVisible(!collapsed);
 
 	if (panelToggleButton_)
-		panelToggleButton_->setIcon(replayIcon(collapsed ? "down" : "up"));
+		panelToggleButton_->setIcon(replayIcon(collapsed ? "left" : "right"));
 }
 
 /* Keeps the floating controls glued to the picture's top corners, including when
