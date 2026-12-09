@@ -13,15 +13,20 @@ struct ReplaySelection {
 	qint64 endUsec = 0;
 };
 
-/* Interactive timeline used by the replay dock. It draws the currently buffered
- * window, the playhead and every selection, and lets the user drag out new
- * selections or click an existing one to remove it. */
+/* Interactive timeline used by the replay dock. It draws the configured cache
+ * window with a ruler anchored on the live edge, the playhead and every
+ * selection. Dragging seeks, Shift+drag adds a selection and the wheel zooms,
+ * matching the replay panel's timeline. */
 class ReplayTimeline : public QWidget {
 public:
 	explicit ReplayTimeline(QWidget *parent = nullptr);
 
 	void setRange(qint64 startUsec, qint64 endUsec);
 	void setPlayhead(qint64 usec);
+	/* The cache duration from the output settings; the axis keeps this length
+	 * instead of rescaling with every buffered frame. */
+	void setMaxDuration(qint64 usec);
+	void resetZoom();
 
 	const QVector<ReplaySelection> &selections() const { return selections_; }
 	void setSelections(const QVector<ReplaySelection> &selections);
@@ -29,6 +34,7 @@ public:
 
 	void setOnSelectionsChanged(std::function<void()> callback) { onSelectionsChanged_ = std::move(callback); }
 	void setOnPlayheadChanged(std::function<void(qint64)> callback) { onPlayheadChanged_ = std::move(callback); }
+	void setOnGoLive(std::function<void()> callback) { onGoLive_ = std::move(callback); }
 
 	QSize sizeHint() const override;
 
@@ -38,30 +44,45 @@ protected:
 	void mousePressEvent(QMouseEvent *event) override;
 	void mouseMoveEvent(QMouseEvent *event) override;
 	void mouseReleaseEvent(QMouseEvent *event) override;
+	void mouseDoubleClickEvent(QMouseEvent *event) override;
+	void wheelEvent(QWheelEvent *event) override;
 	void leaveEvent(QEvent *event) override;
 
 private:
 	int axisY() const;
 	int preferredHeight() const;
+	qint64 fullAxisSpan() const;
 	qint64 axisLead() const;
 	qint64 axisSpan() const;
+	qint64 liveAxisEnd() const;
 	qint64 axisEnd() const;
+	qint64 axisStart() const;
 	QRect grooveRect() const;
 	void drawRuler(QPainter &painter, int left, int width, int axisLine) const;
 
+	qint64 rawTimeAtPosition(int x) const;
 	qint64 timeAtPosition(int x) const;
 	int positionAtTime(qint64 usec) const;
+	void addSelection(qint64 startUsec, qint64 endUsec);
 	bool removeSelectionContaining(qint64 usec);
 
 	qint64 rangeStart_ = 0;
 	qint64 rangeEnd_ = 0;
 	qint64 playhead_ = 0;
+	qint64 maxDuration_ = 0;
+	qint64 zoomSpan_ = 0;
+	qint64 axisEnd_ = 0;
 	QVector<ReplaySelection> selections_;
 
 	int dragStartX_ = -1;
 	int dragCurrentX_ = -1;
 	int hoverIndex_ = -1;
+	bool scrubbing_ = false;
+	bool draggingSelection_ = false;
+	qint64 positionBeforePress_ = 0;
+	bool positionPressMoved_ = false;
 
 	std::function<void()> onSelectionsChanged_;
 	std::function<void(qint64)> onPlayheadChanged_;
+	std::function<void()> onGoLive_;
 };

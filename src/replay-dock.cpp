@@ -518,7 +518,21 @@ void ReplayDock::buildUi()
 			stopPlayback();
 		followPlayhead_ = false;
 		playhead_ = usec;
-		requestPreview(usec);
+
+		/* Scrubbing emits a position for every mouse move; throttle the decode
+		 * requests so the preview does not fall behind. */
+		const qint64 now = (qint64)(os_gettime_ns() / 1000000);
+		if (now - lastPreviewRequestMs_ >= 120)
+			requestPreview(usec);
+	});
+	timeline_->setOnGoLive([this]() {
+		if (!bufferActive_ || bufferEnd_ <= bufferStart_)
+			return;
+
+		followPlayhead_ = true;
+		playhead_ = bufferEnd_;
+		timeline_->setPlayhead(bufferEnd_);
+		requestPreview(bufferEnd_);
 	});
 	timeline_->setOnSelectionsChanged([this]() {
 		rebuildSelectionList();
@@ -768,6 +782,10 @@ void ReplayDock::applyLimits()
 	calldata_set_int(&cd, "max_time_sec", maxTimeSpin_->value());
 	proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_SET_LIMITS, &cd);
 	calldata_free(&cd);
+
+	/* Keep the axis preset in sync with the new limit. */
+	timeline_->setMaxDuration((qint64)maxTimeSpin_->value() * 1000000);
+	timeline_->resetZoom();
 }
 
 void ReplayDock::togglePlayback()
@@ -858,6 +876,8 @@ void ReplayDock::refreshBufferState()
 			bufferBytes_ = 0;
 			playhead_ = 0;
 			timeline_->setRange(0, 0);
+			timeline_->setMaxDuration((qint64)maxTimeSpin_->value() * 1000000);
+			timeline_->resetZoom();
 			preview_->clearImage();
 			previewPending_ = false;
 			lastPreviewRequestMs_ = 0;
@@ -873,6 +893,8 @@ void ReplayDock::refreshBufferState()
 			playhead_ = 0;
 			timeline_->setRange(0, 0);
 			timeline_->setPlayhead(0);
+			timeline_->setMaxDuration((qint64)maxTimeSpin_->value() * 1000000);
+			timeline_->resetZoom();
 			exportStatusLabel_->clear();
 		}
 
@@ -880,6 +902,7 @@ void ReplayDock::refreshBufferState()
 	}
 
 	if (!active) {
+		timeline_->setMaxDuration((qint64)maxTimeSpin_->value() * 1000000);
 		statusLabel_->setText(statusPillText(false, T("ReplayPro.Inactive")));
 		return;
 	}
@@ -891,8 +914,14 @@ void ReplayDock::refreshBufferState()
 
 	const qint64 start = (qint64)calldata_int(&cd, "start_time_usec");
 	const qint64 end = (qint64)calldata_int(&cd, "end_time_usec");
+	const qint64 maxTime = (qint64)calldata_int(&cd, "max_time_usec");
 	bufferBytes_ = (qint64)calldata_int(&cd, "bytes");
 	calldata_free(&cd);
+
+	/* The axis length comes from the buffer's configured duration, not from how
+	 * much has been buffered so far. */
+	if (maxTime > 0)
+		timeline_->setMaxDuration(maxTime);
 
 	bufferStart_ = start;
 	bufferEnd_ = end;
@@ -1056,6 +1085,7 @@ void ReplayDock::requestPreview(qint64 usec)
 	calldata_free(&cd);
 
 	previewPending_ = accepted != 0;
+	lastPreviewRequestMs_ = (qint64)(os_gettime_ns() / 1000000);
 }
 
 void ReplayDock::seekTo(qint64 usec)
