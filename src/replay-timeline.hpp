@@ -110,6 +110,8 @@ private:
 	qint64 lastLiveEmitMs_ = 0;
 	qint64 lastRightPressMs_ = 0;
 	QPoint lastRightPressPos_;
+	qint64 lastLeftPressMs_ = 0;
+	QPoint lastLeftPressPos_;
 
 	std::function<void()> onSelectionsChanged_;
 	std::function<void(qint64)> onPlayheadChanged_;

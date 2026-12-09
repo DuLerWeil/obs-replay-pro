@@ -749,6 +749,33 @@ void ReplayTimeline::mousePressEvent(QMouseEvent *event)
 		return;
 	}
 
+	const QPoint pos = event->position().toPoint();
+	const qint64 nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+				     std::chrono::steady_clock::now().time_since_epoch())
+				     .count();
+	const bool doubleClick =
+		lastLeftPressMs_ != 0 && nowMs - lastLeftPressMs_ <= QApplication::doubleClickInterval() &&
+		(pos - lastLeftPressPos_).manhattanLength() <= QApplication::startDragDistance();
+	lastLeftPressMs_ = nowMs;
+	lastLeftPressPos_ = pos;
+
+	/* Some platforms deliver the second click of a left double click as another
+	 * plain press. Undo the seek the first click made, so a double click only
+	 * edits the clip and leaves the playhead where it was. */
+	if (doubleClick && !(event->modifiers() & Qt::ShiftModifier)) {
+		lastLeftPressMs_ = 0;
+		positionPressMoved_ = false;
+		scrubbing_ = false;
+		pressHitMarker_ = playheadHit(pos);
+		if (playhead_ != positionBeforePress_) {
+			setPlayhead(positionBeforePress_);
+			notifyPlayheadChanged();
+		}
+		update();
+		event->accept();
+		return;
+	}
+
 	hoverIndex_ = -1;
 	positionBeforePress_ = playhead_;
 	positionPressMoved_ = true;

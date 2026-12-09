@@ -20,11 +20,13 @@
 #include <QLabel>
 #include <QLinearGradient>
 #include <QListWidget>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QStyle>
+#include <QStyledItemDelegate>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -40,6 +42,42 @@ namespace {
 const char *const kOutputId = "obs_replay_pro";
 const char *const kOutputName = "OBS Replay Pro";
 const char *const kDockId = "obs-replay-pro";
+
+/* Right-aligned delete glyph drawn on every selection row. */
+constexpr int kSelectionDeleteWidth = 20;
+
+class SelectionRowDelegate : public QStyledItemDelegate {
+public:
+	using QStyledItemDelegate::QStyledItemDelegate;
+
+	static bool hitsDelete(const QRect &row, const QPoint &pos)
+	{
+		return pos.x() >= row.right() - kSelectionDeleteWidth + 1;
+	}
+
+	void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+	{
+		QStyledItemDelegate::paint(painter, option, index);
+
+		/* The "no selections" placeholder is not selectable and gets no
+		 * delete affordance. */
+		if (!(index.flags() & Qt::ItemIsSelectable))
+			return;
+
+		const QRect hit(option.rect.right() - kSelectionDeleteWidth + 1, option.rect.top(),
+				kSelectionDeleteWidth, option.rect.height());
+		QFont glyph = option.font;
+		glyph.setPixelSize(10);
+		glyph.setBold(true);
+
+		painter->save();
+		painter->setRenderHint(QPainter::Antialiasing, true);
+		painter->setFont(glyph);
+		painter->setPen(QColor(255, 255, 255, (option.state & QStyle::State_Selected) ? 220 : 110));
+		painter->drawText(hit, Qt::AlignCenter, QStringLiteral("\u2715"));
+		painter->restore();
+	}
+};
 
 /* Hotkeys registered by the OBS frontend for the native replay buffer. */
 const char *const kNativeReplayStartHotkey = "OBSBasic.StartReplayBuffer";
@@ -278,6 +316,7 @@ private:
 	void seekToKeyframe(bool forward);
 	void rebuildSelectionList();
 	void deleteSelectedSelection();
+	void deleteSelectionAt(int row);
 	void updateControls();
 	void showExportError(int error);
 
@@ -294,7 +333,6 @@ private:
 	QToolButton *prevKeyframeButton_ = nullptr;
 	QToolButton *nextKeyframeButton_ = nullptr;
 	QPushButton *clearButton_ = nullptr;
-	QToolButton *deleteSelectionButton_ = nullptr;
 	QToolButton *exportSeparateButton_ = nullptr;
 	QToolButton *exportMergeButton_ = nullptr;
 	QToolButton *exportAllButton_ = nullptr;
@@ -378,8 +416,8 @@ void ReplayDock::buildUi()
 	setStyleSheet(QStringLiteral(R"(
 		QLabel#SectionTitle {
 			color: rgba(255, 255, 255, 120);
-			font-size: 11px;
-			font-weight: 700;
+			font-size: 12px;
+			font-weight: 600;
 		}
 		QLabel#Muted {
 			color: rgba(255, 255, 255, 105);
@@ -442,6 +480,8 @@ void ReplayDock::buildUi()
 			border: none;
 			padding: 2px 4px;
 			color: rgba(255, 255, 255, 115);
+			font-size: 12px;
+			font-weight: 600;
 		}
 		QPushButton#LinkButton:hover {
 			background: transparent;
@@ -492,10 +532,10 @@ void ReplayDock::buildUi()
 			background: rgba(255, 255, 255, 12);
 			border: 1px solid rgba(255, 255, 255, 16);
 			border-radius: 3px;
-			padding: 3px 6px;
+			padding: 2px 5px;
 			margin: 1px 0px;
 			color: #dcdce0;
-			font-size: 11px;
+			font-size: 10px;
 		}
 		QListWidget::item:selected {
 			background: rgba(242, 121, 61, 70);
@@ -641,15 +681,12 @@ void ReplayDock::buildUi()
 	selectionTitle_->setObjectName("SectionTitle");
 	selectionHeader->addWidget(selectionTitle_);
 	selectionHeader->addStretch(1);
-	deleteSelectionButton_ = makeIconButton(selectionPanel_, "trash", T("ReplayPro.DeleteSelection"), 24);
-	selectionHeader->addWidget(deleteSelectionButton_);
 	clearButton_ = new QPushButton(T("ReplayPro.Clear"), selectionPanel_);
 	clearButton_->setObjectName("LinkButton");
 	clearButton_->setCursor(Qt::PointingHandCursor);
 	selectionHeader->addWidget(clearButton_);
 	selectionLayout->addLayout(selectionHeader);
 
-	connect(deleteSelectionButton_, &QToolButton::clicked, this, [this]() { deleteSelectedSelection(); });
 	connect(clearButton_, &QPushButton::clicked, this, [this]() {
 		timeline_->clearSelections();
 		rebuildSelectionList();
@@ -665,7 +702,10 @@ void ReplayDock::buildUi()
 	/* One compact line per segment: never wrap or elide a row. */
 	selectionList_->setWordWrap(false);
 	selectionList_->setUniformItemSizes(true);
+	selectionList_->setIconSize(QSize(16, 16));
+	selectionList_->setItemDelegate(new SelectionRowDelegate(selectionList_));
 	selectionList_->installEventFilter(this);
+	selectionList_->viewport()->installEventFilter(this);
 	selectionLayout->addWidget(selectionList_, 1);
 
 	connect(selectionList_, &QListWidget::currentRowChanged, this, [this](int row) {
@@ -1055,6 +1095,20 @@ bool ReplayDock::eventFilter(QObject *watched, QEvent *event)
 		if (key->key() == Qt::Key_Delete) {
 			deleteSelectedSelection();
 			return true;
+		}
+	}
+
+	/* The trailing glyph drawn by SelectionRowDelegate deletes its own row. */
+	if (selectionList_ && watched == selectionList_->viewport() && event->type() == QEvent::MouseButtonPress) {
+		auto *mouse = static_cast<QMouseEvent *>(event);
+		if (mouse->button() == Qt::LeftButton) {
+			const QPoint pos = mouse->position().toPoint();
+			const QModelIndex index = selectionList_->indexAt(pos);
+			if (index.isValid() &&
+			    SelectionRowDelegate::hitsDelete(selectionList_->visualRect(index), pos)) {
+				deleteSelectionAt(index.row());
+				return true;
+			}
 		}
 	}
 
@@ -1529,7 +1583,7 @@ void ReplayDock::rebuildSelectionList()
 							 .arg(formatDuration(end))
 							 .arg(spanText),
 						 selectionList_);
-		item->setSizeHint(QSize(0, 24));
+		item->setSizeHint(QSize(0, 22));
 
 		/* Numbered color badge, matching the color of this segment on the axis. */
 		QPixmap badge(16, 16);
@@ -1558,7 +1612,14 @@ void ReplayDock::deleteSelectedSelection()
 	if (!selectionList_ || !timeline_)
 		return;
 
-	const int row = selectionList_->currentRow();
+	deleteSelectionAt(selectionList_->currentRow());
+}
+
+void ReplayDock::deleteSelectionAt(int row)
+{
+	if (!timeline_)
+		return;
+
 	if (row < 0 || row >= timeline_->selections().size())
 		return;
 
@@ -1606,9 +1667,6 @@ void ReplayDock::updateControls()
 		exportAllButton_->setEnabled(bufferActive_ && bufferEnd_ > bufferStart_ && !exporting);
 	if (clearButton_)
 		clearButton_->setEnabled(!hasSelections ? false : !exporting);
-	if (deleteSelectionButton_)
-		deleteSelectionButton_->setEnabled(hasSelections && !exporting && selectionList_ &&
-						   selectionList_->currentRow() >= 0);
 }
 
 void ReplayDock::showExportError(int error)
