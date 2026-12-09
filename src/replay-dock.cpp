@@ -38,6 +38,12 @@ const char *const kOutputId = "obs_replay_pro";
 const char *const kOutputName = "OBS Replay Pro";
 const char *const kDockId = "obs-replay-pro";
 
+/* Hotkeys registered by the OBS frontend for the native replay buffer. */
+const char *const kNativeReplayStartHotkey = "OBSBasic.StartReplayBuffer";
+const char *const kNativeReplayStopHotkey = "OBSBasic.StopReplayBuffer";
+
+void syncToggleHotkeyBindings();
+
 QString T(const char *key)
 {
 	return QString::fromUtf8(obs_module_text(key));
@@ -202,11 +208,12 @@ public:
 	explicit ReplayDock(QWidget *parent = nullptr);
 	~ReplayDock() override;
 
+	void toggleBuffer();
+
 private:
 	void buildUi();
 	void ensureOutput();
 	void bindEncoders();
-	void toggleBuffer();
 	void applyLimits();
 	void loadLimits();
 	void saveLimits();
@@ -257,6 +264,7 @@ private:
 	bool previewPending_ = false;
 	bool followPlayhead_ = true;
 	bool panelCollapsed_ = false;
+	int hotkeySyncTicks_ = 0;
 
 	uint64_t previewRequestId_ = 0;
 	qint64 lastPreviewRequestMs_ = 0;
@@ -1081,6 +1089,13 @@ void ReplayDock::onTimer()
 	}
 
 	updateControls();
+
+	/* The native replay buffer hotkey may be rebound in the settings at any
+	 * time; refresh our inherited binding every couple of seconds. */
+	if (++hotkeySyncTicks_ >= 40) {
+		hotkeySyncTicks_ = 0;
+		syncToggleHotkeyBindings();
+	}
 }
 
 void ReplayDock::refreshBufferState()
@@ -1442,6 +1457,99 @@ void ReplayDock::showExportError(int error)
 namespace {
 
 ReplayDock *g_dock = nullptr;
+obs_hotkey_id g_toggleHotkey = OBS_INVALID_HOTKEY_ID;
+std::string g_nativeHotkeySignature;
+
+struct NativeHotkeyIds {
+	obs_hotkey_id start = OBS_INVALID_HOTKEY_ID;
+	obs_hotkey_id stop = OBS_INVALID_HOTKEY_ID;
+};
+
+bool findNativeHotkey(void *data, obs_hotkey_id id, obs_hotkey_t *key)
+{
+	auto *ids = static_cast<NativeHotkeyIds *>(data);
+	const char *name = obs_hotkey_get_name(key);
+	if (!name)
+		return true;
+
+	if (ids->start == OBS_INVALID_HOTKEY_ID && std::strcmp(name, kNativeReplayStartHotkey) == 0)
+		ids->start = id;
+	else if (ids->stop == OBS_INVALID_HOTKEY_ID && std::strcmp(name, kNativeReplayStopHotkey) == 0)
+		ids->stop = id;
+
+	return ids->start == OBS_INVALID_HOTKEY_ID || ids->stop == OBS_INVALID_HOTKEY_ID;
+}
+
+void appendHotkeyBindings(obs_data_array_t *dest, obs_hotkey_id id)
+{
+	if (id == OBS_INVALID_HOTKEY_ID)
+		return;
+
+	obs_data_array_t *bindings = obs_hotkey_save(id);
+	if (!bindings)
+		return;
+
+	const size_t count = obs_data_array_count(bindings);
+	for (size_t i = 0; i < count; i++) {
+		obs_data_t *item = obs_data_array_item(bindings, i);
+		if (!item)
+			continue;
+		obs_data_array_push_back(dest, item);
+		obs_data_release(item);
+	}
+
+	obs_data_array_release(bindings);
+}
+
+void toggleBufferHotkey(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
+{
+	if (!pressed)
+		return;
+
+	auto *dock = static_cast<ReplayDock *>(data);
+	if (!dock)
+		return;
+
+	/* Always touch the buffer on the UI thread, regardless of the thread the
+	 * hotkey callback is delivered on. */
+	QMetaObject::invokeMethod(
+		dock, [dock]() { dock->toggleBuffer(); }, Qt::QueuedConnection);
+}
+
+} // namespace
+
+/* Mirror the bindings of the native replay buffer hotkeys onto our own toggle
+ * hotkey, so pressing the key the user already configured for OBS works here
+ * too. Called on load and periodically to pick up rebinding in the settings. */
+namespace {
+
+void syncToggleHotkeyBindings()
+{
+	if (g_toggleHotkey == OBS_INVALID_HOTKEY_ID)
+		return;
+
+	NativeHotkeyIds ids;
+	obs_enum_hotkeys(findNativeHotkey, &ids);
+	if (ids.start == OBS_INVALID_HOTKEY_ID && ids.stop == OBS_INVALID_HOTKEY_ID)
+		return;
+
+	obs_data_array_t *combined = obs_data_array_create();
+	appendHotkeyBindings(combined, ids.start);
+	appendHotkeyBindings(combined, ids.stop);
+
+	obs_data_t *signatureData = obs_data_create();
+	obs_data_set_array(signatureData, "bindings", combined);
+	const char *json = obs_data_get_json(signatureData);
+	const std::string signature = json ? json : "";
+	obs_data_release(signatureData);
+
+	if (signature != g_nativeHotkeySignature) {
+		g_nativeHotkeySignature = signature;
+		obs_hotkey_load(g_toggleHotkey, combined);
+	}
+
+	obs_data_array_release(combined);
+}
 
 } // namespace
 
@@ -1452,7 +1560,12 @@ void replay_dock_register(void)
 
 	g_dock = new ReplayDock();
 	const char *title = obs_module_text("ReplayPro.DockTitle");
-	if (!obs_frontend_add_dock_by_id(kDockId, title, g_dock)) {
+	if (obs_frontend_add_dock_by_id(kDockId, title, g_dock)) {
+		g_toggleHotkey = obs_hotkey_register_frontend("obs-replay-pro.ToggleBuffer",
+							      obs_module_text("ReplayPro.HotkeyToggle"),
+							      toggleBufferHotkey, g_dock);
+		syncToggleHotkeyBindings();
+	} else {
 		blog(LOG_WARNING, "[obs-replay-pro] the frontend rejected the replay dock");
 		delete g_dock;
 		g_dock = nullptr;
@@ -1461,6 +1574,12 @@ void replay_dock_register(void)
 
 void replay_dock_unregister(void)
 {
+	if (g_toggleHotkey != OBS_INVALID_HOTKEY_ID) {
+		obs_hotkey_unregister(g_toggleHotkey);
+		g_toggleHotkey = OBS_INVALID_HOTKEY_ID;
+		g_nativeHotkeySignature.clear();
+	}
+
 	if (!g_dock)
 		return;
 
