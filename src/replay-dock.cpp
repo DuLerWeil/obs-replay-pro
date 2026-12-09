@@ -247,7 +247,7 @@ protected:
 
 		const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
 		QPainterPath clip;
-		clip.addRoundedRect(bounds, 10, 10);
+		clip.addRoundedRect(bounds, 4, 4);
 
 		QLinearGradient backdrop(bounds.topLeft(), bounds.bottomRight());
 		backdrop.setColorAt(0.0, QColor(28, 29, 33));
@@ -275,6 +275,48 @@ protected:
 
 private:
 	QImage image_;
+};
+
+/* The buffer state light. It is painted as a true circle instead of a
+ * stylesheet rounded rectangle, which degrades into a polygon at this size. */
+class PowerLightButton : public QToolButton {
+public:
+	explicit PowerLightButton(QWidget *parent = nullptr) : QToolButton(parent)
+	{
+		setFixedSize(18, 18);
+		setCursor(Qt::PointingHandCursor);
+		setFocusPolicy(Qt::NoFocus);
+	}
+
+	void setActive(bool active)
+	{
+		if (active_ == active)
+			return;
+
+		active_ = active;
+		update();
+	}
+
+	bool isActive() const { return active_; }
+
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		QPainter painter(this);
+		painter.setRenderHint(QPainter::Antialiasing, true);
+
+		const QRectF circle = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
+		const QColor fill = active_ ? QColor(50, 215, 75) : QColor(255, 69, 58);
+		const int ringAlpha = underMouse() ? 180 : 70;
+		const QColor ring = active_ ? QColor(50, 215, 75, ringAlpha) : QColor(255, 255, 255, ringAlpha);
+
+		painter.setPen(QPen(ring, 2));
+		painter.setBrush(fill);
+		painter.drawEllipse(circle);
+	}
+
+private:
+	bool active_ = false;
 };
 
 } // namespace
@@ -328,7 +370,7 @@ private:
 	QLabel *exportStatusLabel_ = nullptr;
 	QToolButton *panelToggleButton_ = nullptr;
 	QFrame *selectionPanel_ = nullptr;
-	QToolButton *powerButton_ = nullptr;
+	PowerLightButton *powerButton_ = nullptr;
 	QToolButton *playButton_ = nullptr;
 	QToolButton *prevKeyframeButton_ = nullptr;
 	QToolButton *nextKeyframeButton_ = nullptr;
@@ -450,7 +492,7 @@ void ReplayDock::buildUi()
 		QToolButton#FloatButton {
 			background: rgba(0, 0, 0, 115);
 			border: 1px solid rgba(255, 255, 255, 46);
-			border-radius: 13px;
+			border-radius: 4px;
 		}
 		QToolButton#FloatButton:hover {
 			background: rgba(0, 0, 0, 165);
@@ -459,21 +501,6 @@ void ReplayDock::buildUi()
 		QToolButton#FloatButton:pressed {
 			background: rgba(242, 121, 61, 115);
 			border-color: rgba(242, 121, 61, 175);
-		}
-		QToolButton#PowerLight {
-			background: #ff453a;
-			border: 2px solid rgba(255, 255, 255, 26);
-			border-radius: 9px;
-		}
-		QToolButton#PowerLight:hover {
-			border-color: rgba(255, 255, 255, 80);
-		}
-		QToolButton#PowerLight[active="true"] {
-			background: #32d74b;
-			border-color: rgba(50, 215, 75, 110);
-		}
-		QToolButton#PowerLight[active="true"]:hover {
-			border-color: rgba(50, 215, 75, 180);
 		}
 		QPushButton#LinkButton {
 			background: transparent;
@@ -494,7 +521,7 @@ void ReplayDock::buildUi()
 		QToolButton#PlayButton {
 			background: rgba(255, 255, 255, 23);
 			border: 1px solid rgba(255, 255, 255, 26);
-			border-radius: 17px;
+			border-radius: 4px;
 		}
 		QToolButton#PlayButton:hover {
 			background: rgba(255, 255, 255, 41);
@@ -510,7 +537,7 @@ void ReplayDock::buildUi()
 		QToolButton#TransportButton {
 			background: rgba(255, 255, 255, 20);
 			border: 1px solid rgba(255, 255, 255, 26);
-			border-radius: 14px;
+			border-radius: 4px;
 		}
 		QToolButton#TransportButton:hover {
 			background: rgba(255, 255, 255, 38);
@@ -577,11 +604,7 @@ void ReplayDock::buildUi()
 	bodyRow->addWidget(preview_, 1);
 	root->addLayout(bodyRow, 1);
 
-	powerButton_ = new QToolButton(preview_);
-	powerButton_->setObjectName("PowerLight");
-	powerButton_->setFixedSize(18, 18);
-	powerButton_->setCursor(Qt::PointingHandCursor);
-	powerButton_->setFocusPolicy(Qt::NoFocus);
+	powerButton_ = new PowerLightButton(preview_);
 	powerButton_->raise();
 
 	panelToggleButton_ = new QToolButton(preview_);
@@ -1634,11 +1657,7 @@ void ReplayDock::updateControls()
 		const QString tip = bufferActive_ ? T("ReplayPro.Stop") : T("ReplayPro.Start");
 		if (powerButton_->toolTip() != tip)
 			powerButton_->setToolTip(tip);
-		if (powerButton_->property("active").toBool() != bufferActive_) {
-			powerButton_->setProperty("active", bufferActive_);
-			powerButton_->style()->unpolish(powerButton_);
-			powerButton_->style()->polish(powerButton_);
-		}
+		powerButton_->setActive(bufferActive_);
 	}
 	if (playButton_) {
 		const QString tip = playing_ ? T("ReplayPro.Pause") : T("ReplayPro.Play");
