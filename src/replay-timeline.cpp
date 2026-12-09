@@ -613,7 +613,7 @@ void ReplayTimeline::paintEvent(QPaintEvent *event)
 			const bool highlighted = i == highlightedIndex_;
 
 			QColor band = selectionColor(i);
-			band.setAlpha(highlighted ? 190 : (hovered ? 118 : 78));
+			band.setAlpha(highlighted ? 210 : (hovered ? 140 : 100));
 			const QRectF rect(left + 1, axis - kSelectionHeight / 2.0,
 					  std::max(1, right - left - 2), kSelectionHeight);
 			painter.setPen(Qt::NoPen);

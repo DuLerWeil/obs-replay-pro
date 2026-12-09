@@ -11,6 +11,7 @@
 
 #include <QDir>
 #include <QEvent>
+#include <QFont>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -491,10 +492,10 @@ void ReplayDock::buildUi()
 			background: rgba(255, 255, 255, 12);
 			border: 1px solid rgba(255, 255, 255, 16);
 			border-radius: 3px;
-			padding: 8px 10px;
-			margin: 2px 0px;
+			padding: 3px 6px;
+			margin: 1px 0px;
 			color: #dcdce0;
-			font-size: 12px;
+			font-size: 11px;
 		}
 		QListWidget::item:selected {
 			background: rgba(242, 121, 61, 70);
@@ -630,7 +631,7 @@ void ReplayDock::buildUi()
 	 * collapses it so the preview can take the full width. */
 	selectionPanel_ = new QFrame(this);
 	selectionPanel_->setObjectName("Card");
-	selectionPanel_->setFixedWidth(232);
+	selectionPanel_->setFixedWidth(240);
 	auto *selectionLayout = new QVBoxLayout(selectionPanel_);
 	selectionLayout->setContentsMargins(10, 9, 10, 10);
 	selectionLayout->setSpacing(8);
@@ -661,6 +662,9 @@ void ReplayDock::buildUi()
 	selectionList_->setFocusPolicy(Qt::ClickFocus);
 	selectionList_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 	selectionList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	/* One compact line per segment: never wrap or elide a row. */
+	selectionList_->setWordWrap(false);
+	selectionList_->setUniformItemSizes(true);
 	selectionList_->installEventFilter(this);
 	selectionLayout->addWidget(selectionList_, 1);
 
@@ -1515,22 +1519,34 @@ void ReplayDock::rebuildSelectionList()
 		const ReplaySelection &selection = selections.at(i);
 		const qint64 start = qMax<qint64>(0, selection.startUsec - bufferStart_);
 		const qint64 end = qMax<qint64>(0, selection.endUsec - bufferStart_);
+		/* Compact one-line label: the number lives in the colored badge, so the
+		 * text only needs the range and a short span. */
+		const qint64 span = end - start;
+		const QString spanText = span >= 60000000 ? formatDuration(span)
+							  : QString::number(span / 1000000.0, 'f', 2) + QStringLiteral("s");
 		auto *item = new QListWidgetItem(T("ReplayPro.Selection")
-							 .arg(i + 1)
 							 .arg(formatDuration(start))
 							 .arg(formatDuration(end))
-							 .arg(formatDuration(end - start)),
+							 .arg(spanText),
 						 selectionList_);
+		item->setSizeHint(QSize(0, 24));
 
-		QPixmap swatch(10, 10);
-		swatch.fill(Qt::transparent);
-		QPainter painter(&swatch);
+		/* Numbered color badge, matching the color of this segment on the axis. */
+		QPixmap badge(16, 16);
+		badge.fill(Qt::transparent);
+		QPainter painter(&badge);
 		painter.setRenderHint(QPainter::Antialiasing, true);
 		painter.setPen(Qt::NoPen);
 		painter.setBrush(timeline_->selectionColor(i));
-		painter.drawRoundedRect(QRectF(0, 0, 10, 10), 2, 2);
+		painter.drawRoundedRect(QRectF(0, 0, 16, 16), 3, 3);
+		QFont numberFont = painter.font();
+		numberFont.setPixelSize(10);
+		numberFont.setBold(true);
+		painter.setFont(numberFont);
+		painter.setPen(Qt::white);
+		painter.drawText(QRectF(0, 0, 16, 16), Qt::AlignCenter, QString::number(i + 1));
 		painter.end();
-		item->setIcon(QIcon(swatch));
+		item->setIcon(QIcon(badge));
 	}
 
 	if (highlighted >= 0 && highlighted < selections.size())
