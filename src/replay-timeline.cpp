@@ -2,14 +2,28 @@
 
 #include <obs-module.h>
 
+#include <QEvent>
+#include <QFontMetrics>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPainterPath>
+#include <QPolygonF>
 
 #include <algorithm>
-#include <numeric>
+#include <cstdlib>
 
 namespace {
+
+constexpr int kEdgeMargin = 2;
+constexpr int kLabelGap = 2;
+constexpr int kGrooveHeight = 6;
+constexpr int kMarkerHeight = 8;
+constexpr int kMarkHalfWidth = 5;
+constexpr int kTickHeight = 10;
+constexpr int kRulerMinSpacing = 72;
+constexpr int kSelectionHeight = 16;
+
+const QColor kAccent(242, 121, 61);
+const QColor kTickColor(91, 98, 115);
 
 QString timelineText(const char *key)
 {
@@ -18,27 +32,46 @@ QString timelineText(const char *key)
 
 QString formatTime(qint64 usec)
 {
-	if (usec < 0) {
-		usec = 0;
+	const qint64 total = std::max<qint64>(0, usec) / 1000000;
+	const qint64 hours = total / 3600;
+	const qint64 minutes = (total / 60) % 60;
+	const qint64 seconds = total % 60;
+
+	if (hours > 0) {
+		return QStringLiteral("%1:%2:%3")
+			.arg(hours)
+			.arg(minutes, 2, 10, QLatin1Char('0'))
+			.arg(seconds, 2, 10, QLatin1Char('0'));
 	}
 
-	const qint64 totalMs = usec / 1000;
-	const qint64 minutes = totalMs / 60000;
-	const qint64 seconds = (totalMs / 1000) % 60;
-	const qint64 millis = totalMs % 1000;
-
-	return QStringLiteral("%1:%2.%3")
+	return QStringLiteral("%1:%2")
 		.arg(minutes, 2, 10, QLatin1Char('0'))
-		.arg(seconds, 2, 10, QLatin1Char('0'))
-		.arg(millis, 3, 10, QLatin1Char('0'));
+		.arg(seconds, 2, 10, QLatin1Char('0'));
 }
 
-QFont monospaceFont(const QFont &base, qreal pointSize)
+/* Offset from the live edge in the scale's notation: "00:00" for now, "-mm:ss"
+ * for anything older and "+mm:ss" for the reserved part past it. */
+QString formatOffset(qint64 usec)
+{
+	if (usec < 0) {
+		return QStringLiteral("+%1").arg(formatTime(-usec));
+	}
+
+	return usec == 0 ? formatTime(0) : QStringLiteral("-%1").arg(formatTime(usec));
+}
+
+/* Ruler labels and marker readouts share one bold face, so the scale reads as
+ * a single control. */
+QFont scaleFont(const QFont &base)
 {
 	QFont font = base;
-	font.setStyleHint(QFont::TypeWriter);
-	font.setFamilies({"Consolas", "Cascadia Mono", "SF Mono", "Menlo", "DejaVu Sans Mono", "monospace"});
-	font.setPointSizeF(pointSize);
+	if (font.pointSizeF() > 0.0) {
+		font.setPointSizeF(8.0);
+	} else {
+		font.setPixelSize(11);
+	}
+
+	font.setBold(true);
 	return font;
 }
 
@@ -46,9 +79,38 @@ QFont monospaceFont(const QFont &base, qreal pointSize)
 
 ReplayTimeline::ReplayTimeline(QWidget *parent) : QWidget(parent)
 {
-	setMinimumHeight(88);
 	setMouseTracking(true);
-	setCursor(Qt::CrossCursor);
+	setCursor(Qt::PointingHandCursor);
+	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	setMinimumHeight(preferredHeight());
+}
+
+void ReplayTimeline::changeEvent(QEvent *event)
+{
+	QWidget::changeEvent(event);
+
+	if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) {
+		setMinimumHeight(preferredHeight());
+		updateGeometry();
+	}
+}
+
+QSize ReplayTimeline::sizeHint() const
+{
+	return QSize(640, preferredHeight());
+}
+
+int ReplayTimeline::axisY() const
+{
+	const QFontMetrics metrics(scaleFont(font()));
+	return kEdgeMargin + metrics.height() + kLabelGap + kTickHeight / 2;
+}
+
+int ReplayTimeline::preferredHeight() const
+{
+	const QFontMetrics metrics(scaleFont(font()));
+	const int markBottom = axisY() + kGrooveHeight / 2 + kMarkerHeight;
+	return markBottom + kLabelGap + metrics.height() + kEdgeMargin;
 }
 
 void ReplayTimeline::setRange(qint64 startUsec, qint64 endUsec)
@@ -104,35 +166,110 @@ void ReplayTimeline::clearSelections()
 	}
 }
 
-QRect ReplayTimeline::barRect() const
+qint64 ReplayTimeline::axisLead() const
 {
-	const int barHeight = std::min(34, std::max(20, height() - 44));
-	return QRect(4, 10, std::max(1, width() - 8), barHeight);
+	return (rangeEnd_ - rangeStart_) / 6;
 }
 
-qint64 ReplayTimeline::timeAtPosition(int x) const
+qint64 ReplayTimeline::axisSpan() const
 {
-	const QRect bar = barRect();
 	const qint64 span = rangeEnd_ - rangeStart_;
-	if (span <= 0 || bar.width() <= 0) {
-		return rangeStart_;
-	}
+	return span + span / 6;
+}
 
-	const int clamped = std::clamp(x, bar.left(), bar.left() + bar.width());
-	const double ratio = double(clamped - bar.left()) / double(bar.width());
-	return rangeStart_ + qint64(ratio * double(span));
+qint64 ReplayTimeline::axisEnd() const
+{
+	return rangeEnd_ + axisLead();
+}
+
+QRect ReplayTimeline::grooveRect() const
+{
+	const int y = axisY() - kGrooveHeight / 2;
+	/* Leave room for the marker triangles at both ends of the track. */
+	return QRect(6, y, std::max(1, width() - 12), kGrooveHeight);
 }
 
 int ReplayTimeline::positionAtTime(qint64 usec) const
 {
-	const QRect bar = barRect();
-	const qint64 span = rangeEnd_ - rangeStart_;
+	const QRect groove = grooveRect();
+	const qint64 span = axisSpan();
 	if (span <= 0) {
-		return bar.left();
+		return groove.left();
 	}
 
-	const double ratio = double(std::clamp<qint64>(usec, rangeStart_, rangeEnd_) - rangeStart_) / double(span);
-	return bar.left() + int(ratio * double(bar.width()));
+	const double ratio =
+		double(std::clamp<qint64>(usec, rangeStart_, axisEnd()) - rangeStart_) / double(span);
+	return groove.left() + int(ratio * double(groove.width()));
+}
+
+qint64 ReplayTimeline::timeAtPosition(int x) const
+{
+	const QRect groove = grooveRect();
+	const qint64 span = axisSpan();
+	if (span <= 0 || groove.width() <= 0) {
+		return rangeStart_;
+	}
+
+	const int clamped = std::clamp(x, groove.left(), groove.left() + groove.width());
+	const double ratio = double(clamped - groove.left()) / double(groove.width());
+	return std::clamp<qint64>(rangeStart_ + qint64(ratio * double(span)), rangeStart_, rangeEnd_);
+}
+
+void ReplayTimeline::drawRuler(QPainter &painter, int left, int width, int axisLine) const
+{
+	const qint64 span = axisSpan();
+	if (span <= 0 || width <= 0) {
+		return;
+	}
+
+	/* Ticks are anchored on the live edge and step backwards, because the useful
+	 * reading is "how long ago was this moment", not an absolute time. */
+	static const int kSteps[] = {1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600};
+
+	const double seconds = double(span) / 1000000.0;
+	const double pixelsPerSecond = double(width) / seconds;
+
+	int step = kSteps[(int)(sizeof(kSteps) / sizeof(kSteps[0])) - 1];
+	for (int candidate : kSteps) {
+		if (double(candidate) * pixelsPerSecond >= double(kRulerMinSpacing)) {
+			step = candidate;
+			break;
+		}
+	}
+
+	const QFont rulerFont = scaleFont(font());
+	painter.setFont(rulerFont);
+
+	const QFontMetrics metrics(rulerFont);
+	const int baseline = axisLine - kTickHeight / 2 - kLabelGap - metrics.descent();
+
+	/* The axis reserves part of its width past "now", so start on the step grid
+	 * there and let the reserved part carry its own +mm:ss labels. */
+	const qint64 stepUsec = qint64(step) * 1000000;
+	const qint64 firstOffset = (axisLead() / stepUsec) * stepUsec;
+
+	for (qint64 offset = firstOffset;; offset -= stepUsec) {
+		const qint64 tickTime = rangeEnd_ + offset;
+		if (tickTime < rangeStart_) {
+			break;
+		}
+
+		const int x = positionAtTime(tickTime);
+		if (x < left || x > left + width) {
+			continue;
+		}
+
+		painter.setPen(Qt::NoPen);
+		painter.fillRect(QRectF(x, axisLine - kTickHeight / 2.0, 1, kTickHeight), kTickColor);
+
+		const QString label = formatOffset(offset);
+		const int textWidth = metrics.horizontalAdvance(label);
+		const int maxX = this->width() - textWidth - 2;
+		const int textX = maxX > 2 ? std::clamp(x - textWidth / 2, 2, maxX) : 2;
+
+		painter.setPen(QColor(255, 255, 255, 110));
+		painter.drawText(textX, baseline, label);
+	}
 }
 
 bool ReplayTimeline::removeSelectionContaining(qint64 usec)
@@ -158,101 +295,124 @@ void ReplayTimeline::paintEvent(QPaintEvent *event)
 
 	QPainter painter(this);
 	painter.setRenderHint(QPainter::Antialiasing, true);
+	painter.setRenderHint(QPainter::TextAntialiasing, true);
 
-	const QRect bar = barRect();
+	const QRect groove = grooveRect();
+	const int axis = axisY();
 	const bool enabled = isEnabled();
 	const bool hasRange = rangeEnd_ > rangeStart_;
 
-	const QColor accent(242, 121, 61);
 	const QColor trackColor = enabled ? QColor(46, 48, 54) : QColor(38, 39, 43);
+	const QColor bufferedColor = enabled ? kAccent : QColor(kAccent.red(), kAccent.green(), kAccent.blue(), 120);
 
-	QPainterPath trackPath;
-	trackPath.addRoundedRect(bar, 8, 8);
-	painter.fillPath(trackPath, trackColor);
-	painter.setPen(QPen(QColor(255, 255, 255, enabled ? 22 : 12), 1));
-	painter.drawPath(trackPath);
+	/* Selections are translucent bands behind the groove, so the axis stays on
+	 * top of them. */
+	if (hasRange) {
+		for (int i = 0; i < selections_.size(); ++i) {
+			const ReplaySelection &selection = selections_[i];
+			const int left = positionAtTime(selection.startUsec);
+			const int right = positionAtTime(selection.endUsec);
+			const bool hovered = i == hoverIndex_;
 
-	if (!hasRange) {
-		painter.setPen(QColor(255, 255, 255, enabled ? 95 : 60));
-		painter.drawText(bar, Qt::AlignCenter, timelineText("ReplayPro.NoData"));
-		return;
-	}
+			QColor band = kAccent;
+			band.setAlpha(hovered ? 118 : 78);
+			painter.setPen(Qt::NoPen);
+			painter.setBrush(band);
+			painter.drawRect(
+				QRectF(left + 1, axis - kSelectionHeight / 2.0, std::max(1, right - left - 2), kSelectionHeight));
+		}
 
-	painter.save();
-	painter.setClipPath(trackPath);
+		/* Drag preview. */
+		if (dragStartX_ >= 0 && dragCurrentX_ >= 0) {
+			const int left = std::min(dragStartX_, dragCurrentX_);
+			const int right = std::max(dragStartX_, dragCurrentX_);
 
-	/* Selections are rounded blocks with an index badge. */
-	QFont badgeFont = painter.font();
-	badgeFont.setBold(true);
-	badgeFont.setPointSizeF(9.0);
-	const QFont baseFont = painter.font();
-
-	for (int i = 0; i < selections_.size(); ++i) {
-		const ReplaySelection &selection = selections_[i];
-		const int left = positionAtTime(selection.startUsec);
-		const int right = positionAtTime(selection.endUsec);
-		const QRect selectionRect(left, bar.top(), std::max(2, right - left), bar.height());
-
-		QPainterPath selectionPath;
-		selectionPath.addRoundedRect(selectionRect, 6, 6);
-
-		const bool hovered = i == hoverIndex_;
-		const QColor fill(accent.red(), accent.green(), accent.blue(), hovered ? 120 : 78);
-		painter.fillPath(selectionPath, fill);
-		painter.setPen(QPen(hovered ? accent.lighter(118) : accent, hovered ? 2.0 : 1.5));
-		painter.drawPath(selectionPath);
-
-		if (selectionRect.width() >= 26) {
-			painter.setFont(badgeFont);
-			painter.setPen(QColor(255, 255, 255, 235));
-			painter.drawText(selectionRect, Qt::AlignCenter, QString::number(i + 1));
-			painter.setFont(baseFont);
+			QColor band = kAccent;
+			band.setAlpha(70);
+			painter.setPen(Qt::NoPen);
+			painter.setBrush(band);
+			painter.drawRect(
+				QRectF(left + 1, axis - kSelectionHeight / 2.0, std::max(1, right - left - 2), kSelectionHeight));
 		}
 	}
 
-	/* Drag preview. */
-	if (dragStartX_ >= 0 && dragCurrentX_ >= 0) {
-		const int left = std::min(dragStartX_, dragCurrentX_);
-		const int right = std::max(dragStartX_, dragCurrentX_);
-		QRect previewRect(left, bar.top(), std::max(1, right - left), bar.height());
-
-		QPainterPath previewPath;
-		previewPath.addRoundedRect(previewRect, 6, 6);
-		painter.fillPath(previewPath, QColor(accent.red(), accent.green(), accent.blue(), 70));
-		painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 220), 1.5, Qt::DashLine));
-		painter.drawPath(previewPath);
+	/* Ticks first: the groove then covers their middle, leaving only the ends
+	 * visible. */
+	if (hasRange) {
+		drawRuler(painter, groove.left(), groove.width(), axis);
 	}
 
-	/* Playhead line inside the track. */
+	painter.setPen(Qt::NoPen);
+	painter.setBrush(trackColor);
+	painter.drawRoundedRect(QRectF(groove), kGrooveHeight / 2.0, kGrooveHeight / 2.0);
+
+	if (!hasRange) {
+		painter.setPen(QColor(255, 255, 255, enabled ? 95 : 60));
+		painter.drawText(QRect(groove.left(), axis - 9, groove.width(), 18), Qt::AlignCenter,
+				 timelineText("ReplayPro.NoData"));
+		return;
+	}
+
+	/* The buffered stretch is painted in the accent colour, like the mixer's
+	 * level fill. */
+	const int bufferedLeft = positionAtTime(rangeStart_);
+	const int bufferedRight = positionAtTime(rangeEnd_);
+	if (bufferedRight > bufferedLeft) {
+		painter.setBrush(bufferedColor);
+		painter.drawRoundedRect(QRectF(bufferedLeft, groove.top(), bufferedRight - bufferedLeft, groove.height()),
+					kGrooveHeight / 2.0, kGrooveHeight / 2.0);
+	}
+
+	/* Both markers are upright triangles under the axis: the buffered start in
+	 * the accent colour and the playback point in white. */
+	const int bufferedX = positionAtTime(rangeStart_);
 	const int playheadX = positionAtTime(playhead_);
-	painter.setPen(QPen(QColor(255, 255, 255, 230), 2));
-	painter.drawLine(playheadX, bar.top(), playheadX, bar.bottom());
+	const int markTop = groove.bottom() + 1;
+	const int markBottom = markTop + kMarkerHeight;
 
-	painter.restore();
+	auto drawMarker = [&](int x, const QColor &color) {
+		QPolygonF triangle;
+		triangle << QPointF(x, markTop) << QPointF(x - kMarkHalfWidth, markBottom)
+			 << QPointF(x + kMarkHalfWidth, markBottom);
+		painter.setPen(Qt::NoPen);
+		painter.setBrush(color);
+		painter.drawPolygon(triangle);
+	};
 
-	/* Playhead knob sits on the top edge of the track. */
-	painter.setPen(QPen(QColor(20, 20, 22, 160), 1));
-	painter.setBrush(QColor(255, 255, 255));
-	painter.drawEllipse(QPointF(playheadX, bar.top() + 1), 4.5, 4.5);
+	drawMarker(bufferedX, bufferedColor);
+	drawMarker(playheadX, enabled ? QColor(255, 255, 255, 235) : QColor(255, 255, 255, 150));
 
-	/* Time labels underneath the track. */
-	QFont labelFont = monospaceFont(painter.font(), 8.6);
+	/* The time each marker sits at, printed right under it and moving with it. */
+	const QFont labelFont = scaleFont(font());
+	const QFontMetrics labelMetrics(labelFont);
+	const int labelBaseline = height() - kEdgeMargin - labelMetrics.descent();
+
 	painter.setFont(labelFont);
-	painter.setPen(QColor(255, 255, 255, 110));
 
-	const int labelTop = bar.bottom() + 6;
-	painter.drawText(QRect(bar.left(), labelTop, 110, 16), Qt::AlignLeft, formatTime(0));
-	painter.drawText(QRect(bar.right() - 110, labelTop, 110, 16), Qt::AlignRight,
-			 formatTime(rangeEnd_ - rangeStart_));
+	const auto labelRect = [&](int x, const QString &text) {
+		const int textWidth = labelMetrics.horizontalAdvance(text);
+		const int maxX = this->width() - textWidth - 2;
+		const int left = maxX > 2 ? std::clamp(x - textWidth / 2, 2, maxX) : 2;
+		return QRect(left, labelBaseline - labelMetrics.ascent(), textWidth, labelMetrics.height());
+	};
 
-	const qint64 selectedUsec =
-		std::accumulate(selections_.begin(), selections_.end(), qint64(0),
-				[](qint64 sum, const ReplaySelection &s) { return sum + (s.endUsec - s.startUsec); });
-	if (selectedUsec > 0) {
-		painter.setPen(accent.lighter(112));
-		painter.drawText(QRect(bar.left(), labelTop, bar.width(), 16), Qt::AlignCenter,
-				 timelineText("ReplayPro.Selected").arg(formatTime(selectedUsec)));
+	const QString bufferedText = formatOffset(rangeEnd_ - rangeStart_);
+	const QString positionText = formatOffset(rangeEnd_ - playhead_);
+
+	const QRect positionLabel = labelRect(playheadX, positionText);
+	QRect bufferedLabel = labelRect(bufferedX, bufferedText);
+
+	/* Keep the two readouts apart when the markers are close together. */
+	if (bufferedLabel.intersects(positionLabel)) {
+		bufferedLabel.moveRight(positionLabel.left() - 4);
+		if (bufferedLabel.left() < 2) {
+			bufferedLabel.moveLeft(2);
+		}
 	}
+
+	painter.setPen(QColor(255, 255, 255, 110));
+	painter.drawText(bufferedLabel.left(), labelBaseline, bufferedText);
+	painter.drawText(positionLabel.left(), labelBaseline, positionText);
 }
 
 void ReplayTimeline::mousePressEvent(QMouseEvent *event)
@@ -261,13 +421,13 @@ void ReplayTimeline::mousePressEvent(QMouseEvent *event)
 		return;
 	}
 
-	const QRect bar = barRect();
-	if (!bar.contains(event->pos())) {
+	const QRect groove = grooveRect();
+	if (event->pos().x() < groove.left() || event->pos().x() > groove.left() + groove.width()) {
 		return;
 	}
 
 	hoverIndex_ = -1;
-	dragStartX_ = std::clamp(event->pos().x(), bar.left(), bar.left() + bar.width());
+	dragStartX_ = std::clamp(event->pos().x(), groove.left(), groove.left() + groove.width());
 	dragCurrentX_ = dragStartX_;
 	update();
 
@@ -279,11 +439,12 @@ void ReplayTimeline::mousePressEvent(QMouseEvent *event)
 
 void ReplayTimeline::mouseMoveEvent(QMouseEvent *event)
 {
-	const QRect bar = barRect();
+	const QRect groove = grooveRect();
+	const bool inside = event->pos().x() >= groove.left() && event->pos().x() <= groove.left() + groove.width();
 
 	if (dragStartX_ < 0) {
 		int hover = -1;
-		if (bar.contains(event->pos()) && rangeEnd_ > rangeStart_) {
+		if (inside && rangeEnd_ > rangeStart_) {
 			for (int i = selections_.size() - 1; i >= 0; --i) {
 				const int left = positionAtTime(selections_[i].startUsec);
 				const int right = positionAtTime(selections_[i].endUsec);
@@ -299,17 +460,11 @@ void ReplayTimeline::mouseMoveEvent(QMouseEvent *event)
 			update();
 		}
 
-		if (hover >= 0) {
-			setCursor(Qt::PointingHandCursor);
-		} else if (bar.contains(event->pos())) {
-			setCursor(Qt::CrossCursor);
-		} else {
-			unsetCursor();
-		}
+		setCursor(inside ? Qt::PointingHandCursor : Qt::ArrowCursor);
 		return;
 	}
 
-	dragCurrentX_ = std::clamp(event->pos().x(), bar.left(), bar.left() + bar.width());
+	dragCurrentX_ = std::clamp(event->pos().x(), groove.left(), groove.left() + groove.width());
 	update();
 }
 
@@ -360,5 +515,5 @@ void ReplayTimeline::leaveEvent(QEvent *event)
 		hoverIndex_ = -1;
 		update();
 	}
-	unsetCursor();
+	setCursor(Qt::ArrowCursor);
 }

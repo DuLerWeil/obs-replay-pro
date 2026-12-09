@@ -98,7 +98,7 @@ QString exportErrorText(int error)
 bool callFrameCopy(obs_output_t *output, uint64_t requestId, void *dst, size_t capacity, int *status,
 		   int *width, int *height, size_t *size)
 {
-	uint8_t stack[192];
+	uint8_t stack[1024];
 	calldata_t cd;
 	calldata_init_fixed(&cd, stack, sizeof(stack));
 	calldata_set_int(&cd, "request_id", (long long)requestId);
@@ -119,7 +119,7 @@ bool callFrameCopy(obs_output_t *output, uint64_t requestId, void *dst, size_t c
 bool callNextPlaybackFrame(obs_output_t *output, void *dst, size_t capacity, int64_t targetUsec, int *status,
 			   int *width, int *height, size_t *size, int64_t *dtsUsec)
 {
-	uint8_t stack[224];
+	uint8_t stack[1024];
 	calldata_t cd;
 	calldata_init_fixed(&cd, stack, sizeof(stack));
 	calldata_set_int(&cd, "capacity", (long long)capacity);
@@ -254,6 +254,7 @@ private:
 	bool followPlayhead_ = true;
 
 	uint64_t previewRequestId_ = 0;
+	qint64 lastPreviewRequestMs_ = 0;
 	qint64 bufferStart_ = 0;
 	qint64 bufferEnd_ = 0;
 	qint64 bufferBytes_ = 0;
@@ -285,7 +286,7 @@ ReplayDock::~ReplayDock()
 
 	if (output_) {
 		if (playing_) {
-			uint8_t stack[128];
+			uint8_t stack[512];
 			calldata_t cd;
 			calldata_init_fixed(&cd, stack, sizeof(stack));
 			proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_PLAYER_STOP, &cd);
@@ -761,7 +762,7 @@ void ReplayDock::applyLimits()
 	if (!output_)
 		return;
 
-	uint8_t stack[128];
+	uint8_t stack[512];
 	calldata_t cd;
 	calldata_init_fixed(&cd, stack, sizeof(stack));
 	calldata_set_int(&cd, "max_time_sec", maxTimeSpin_->value());
@@ -784,7 +785,7 @@ void ReplayDock::togglePlayback()
 	if (start < bufferStart_ || start >= bufferEnd_)
 		start = bufferStart_;
 
-	uint8_t stack[128];
+	uint8_t stack[512];
 	calldata_t cd;
 	calldata_init_fixed(&cd, stack, sizeof(stack));
 	calldata_set_int(&cd, "time_usec", start);
@@ -812,7 +813,7 @@ void ReplayDock::stopPlayback()
 	playing_ = false;
 
 	if (output_) {
-		uint8_t stack[128];
+		uint8_t stack[512];
 		calldata_t cd;
 		calldata_init_fixed(&cd, stack, sizeof(stack));
 		proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_PLAYER_STOP, &cd);
@@ -832,6 +833,12 @@ void ReplayDock::onTimer()
 		advancePlayback();
 	} else if (previewPending_) {
 		updatePreviewFrame();
+	} else if (bufferActive_ && bufferEnd_ > bufferStart_ && isVisible()) {
+		const qint64 now = (qint64)os_gettime_ms();
+		if (now - lastPreviewRequestMs_ >= 500) {
+			lastPreviewRequestMs_ = now;
+			requestPreview(followPlayhead_ ? bufferEnd_ : playhead_);
+		}
 	}
 
 	updateControls();
@@ -853,6 +860,7 @@ void ReplayDock::refreshBufferState()
 			timeline_->setRange(0, 0);
 			preview_->clearImage();
 			previewPending_ = false;
+			lastPreviewRequestMs_ = 0;
 			lastExportState_ = REPLAY_EXPORT_IDLE;
 			exportStatusLabel_->clear();
 		} else {
@@ -876,7 +884,7 @@ void ReplayDock::refreshBufferState()
 		return;
 	}
 
-	uint8_t stack[320];
+	uint8_t stack[2048];
 	calldata_t cd;
 	calldata_init_fixed(&cd, stack, sizeof(stack));
 	proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_GET_INFO, &cd);
@@ -913,7 +921,7 @@ void ReplayDock::pollExportStatus()
 	if (!output_)
 		return;
 
-	uint8_t stack[128];
+	uint8_t stack[512];
 	calldata_t cd;
 	calldata_init_fixed(&cd, stack, sizeof(stack));
 	proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_GET_EXPORT_STATUS, &cd);
@@ -1038,7 +1046,7 @@ void ReplayDock::requestPreview(qint64 usec)
 
 	const uint64_t requestId = ++previewRequestId_;
 
-	uint8_t stack[160];
+	uint8_t stack[1024];
 	calldata_t cd;
 	calldata_init_fixed(&cd, stack, sizeof(stack));
 	calldata_set_int(&cd, "time_usec", usec);
@@ -1079,7 +1087,7 @@ void ReplayDock::exportSelections(int mode)
 		ranges.push_back(selection.endUsec);
 	}
 
-	uint8_t stack[192];
+	uint8_t stack[1024];
 	calldata_t cd;
 	calldata_init_fixed(&cd, stack, sizeof(stack));
 	calldata_set_int(&cd, "count", selections.size());
