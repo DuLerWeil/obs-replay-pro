@@ -804,8 +804,6 @@ void ReplayDock::ensureOutput()
 		blog(LOG_WARNING, "[obs-replay-pro] failed to create the replay output");
 		return;
 	}
-
-	bindEncoders();
 }
 
 static bool encoderRegistered(const char *id)
@@ -939,47 +937,21 @@ static obs_encoder_t *createProfileVideoEncoder()
 	return encoder;
 }
 
-/* Reuses the encoders of a running OBS output when there is one, so the buffer
- * records in exactly the format OBS is already producing (H.264/HEVC/AV1 and
- * the matching audio codec). When no output is active the encoder configured
- * in the OBS profile is created instead, so hardware encoding keeps the buffer
- * as cheap as OBS' native replay buffer. A private x264/AAC pair is only used
- * as a last resort. The preview decoder reads the codec from whichever encoder
- * ends up bound, so it always matches the encoded packets. */
+/* Builds the encoder pair used by the replay output. The encoders are owned
+ * exclusively by this plugin: borrowing the encoders of OBS' own outputs kept
+ * them active, and OBS then failed to apply its own video/audio settings
+ * ("Cannot apply a new video_t object while the encoder is active"), leaving
+ * OBS' output pipeline wedged until a restart. The encoder configured in the
+ * OBS profile is created instead, so the recorded format matches what OBS
+ * itself would produce. The preview decoder reads the codec from the bound
+ * encoder, so it always matches the encoded packets. */
 void ReplayDock::bindEncoders()
 {
-	obs_encoder_t *video = nullptr;
-	obs_encoder_t *audio = nullptr;
+	if (!output_ || obs_output_active(output_))
+		return;
 
-	obs_output_t *sources[] = {obs_frontend_get_recording_output(), obs_frontend_get_streaming_output(),
-				   obs_frontend_get_replay_buffer_output()};
-	for (obs_output_t *source : sources) {
-		if (!source)
-			continue;
-
-		/* An output that is already running owns its encoders; borrowing one
-		 * would let this buffer start but starve it of frames. Fall back to a
-		 * private encoder instead. */
-		if (obs_output_active(source)) {
-			obs_output_release(source);
-			continue;
-		}
-
-		if (!video)
-			video = obs_encoder_get_ref(obs_output_get_video_encoder(source));
-		if (!audio)
-			audio = obs_encoder_get_ref(obs_output_get_audio_encoder(source, 0));
-		obs_output_release(source);
-
-		if (video && audio)
-			break;
-	}
-
-	if (video) {
-		const char *codec = obs_encoder_get_codec(video);
-		blog(LOG_INFO, "[obs-replay-pro] using the OBS output video encoder (%s)", codec ? codec : "unknown");
-	} else {
-		video = createProfileVideoEncoder();
+	if (!videoEncoder_) {
+		obs_encoder_t *video = createProfileVideoEncoder();
 		if (!video) {
 			blog(LOG_WARNING, "[obs-replay-pro] no usable OBS encoder found, falling back to x264");
 			obs_data_t *videoSettings = obs_data_create();
@@ -991,48 +963,29 @@ void ReplayDock::bindEncoders()
 			obs_data_release(videoSettings);
 		}
 
-		if (video)
+		if (video) {
 			obs_encoder_set_video(video, obs_get_video());
-		else
-			blog(LOG_WARNING, "[obs-replay-pro] failed to create the video encoder");
-	}
-
-	if (audio) {
-		const char *codec = obs_encoder_get_codec(audio);
-		blog(LOG_INFO, "[obs-replay-pro] using the OBS output audio encoder (%s)", codec ? codec : "unknown");
-	} else {
-		obs_data_t *audioSettings = obs_data_create();
-		obs_data_set_int(audioSettings, "bitrate", 160);
-		audio = obs_audio_encoder_create("ffmpeg_aac", "obs-replay-pro-audio", audioSettings, 0, nullptr);
-		obs_data_release(audioSettings);
-
-		if (audio)
-			obs_encoder_set_audio(audio, obs_get_audio());
-		else
-			blog(LOG_WARNING, "[obs-replay-pro] failed to create the AAC encoder");
-	}
-
-	/* Keep one reference of our own and drop the previous one. */
-	if (video) {
-		if (videoEncoder_ != video) {
-			obs_encoder_release(videoEncoder_);
 			videoEncoder_ = video;
 		} else {
-			obs_encoder_release(video);
-		}
-	}
-
-	if (audio) {
-		if (audioEncoder_ != audio) {
-			obs_encoder_release(audioEncoder_);
-			audioEncoder_ = audio;
-		} else {
-			obs_encoder_release(audio);
+			blog(LOG_WARNING, "[obs-replay-pro] failed to create the video encoder");
 		}
 	}
 
 	if (videoEncoder_)
 		obs_output_set_video_encoder(output_, videoEncoder_);
+
+	if (!audioEncoder_) {
+		obs_data_t *audioSettings = obs_data_create();
+		obs_data_set_int(audioSettings, "bitrate", 160);
+		audioEncoder_ = obs_audio_encoder_create("ffmpeg_aac", "obs-replay-pro-audio", audioSettings, 0, nullptr);
+		obs_data_release(audioSettings);
+
+		if (audioEncoder_)
+			obs_encoder_set_audio(audioEncoder_, obs_get_audio());
+		else
+			blog(LOG_WARNING, "[obs-replay-pro] failed to create the AAC encoder");
+	}
+
 	if (audioEncoder_)
 		obs_output_set_audio_encoder(output_, audioEncoder_, 0);
 }
