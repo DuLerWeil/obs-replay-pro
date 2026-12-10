@@ -111,6 +111,62 @@ int nativeReplayBufferTimeSec()
 	return std::clamp(seconds, 1, 24 * 60 * 60);
 }
 
+/* The mixer tracks OBS itself records with, as a bit mask where bit i selects
+ * mixer track i. The replay output carries as many audio tracks as the OBS
+ * recording settings so an exported file keeps the same track layout. */
+static int nativeRecordTracksMask()
+{
+	config_t *config = obs_frontend_get_profile_config();
+	if (!config)
+		return 1;
+
+	const char *mode = config_get_string(config, "Output", "Mode");
+	const bool advanced = mode && strcmp(mode, "Advanced") == 0;
+
+	int tracks;
+	if (advanced) {
+		/* The plugin always writes MP4, so the FLV-only "FLVTrack" key is
+		 * not consulted; the "TrackIndex" fallback mirrors AdvancedOutput. */
+		tracks = config_get_int(config, "AdvOut", "RecTracks");
+		if (tracks == 0)
+			tracks = config_get_int(config, "AdvOut", "TrackIndex");
+	} else {
+		const char *quality = config_get_string(config, "SimpleOutput", "RecQuality");
+		/* Simple mode records the streaming mix as a single track. */
+		if (quality && strcmp(quality, "Stream") == 0)
+			tracks = 1;
+		else
+			tracks = config_get_int(config, "SimpleOutput", "RecTracks");
+	}
+
+	/* A legacy profile may select no track at all; never export a silent file. */
+	if (tracks == 0)
+		tracks = 1;
+
+	return tracks;
+}
+
+/* The bitrate OBS uses for the given mixer track, in kbps. */
+static int nativeRecordAudioBitrateKbps(int track)
+{
+	config_t *config = obs_frontend_get_profile_config();
+	if (!config)
+		return 160;
+
+	const char *mode = config_get_string(config, "Output", "Mode");
+	const bool advanced = mode && strcmp(mode, "Advanced") == 0;
+
+	int bitrate;
+	if (advanced) {
+		const std::string key = "Track" + std::to_string(track + 1) + "Bitrate";
+		bitrate = config_get_int(config, "AdvOut", key.c_str());
+	} else {
+		bitrate = config_get_int(config, "SimpleOutput", "ABitrate");
+	}
+
+	return bitrate > 0 ? bitrate : 160;
+}
+
 /* The folder the native recording output writes to. Exports land there too, so
  * the plugin never invents a directory of its own. */
 QString nativeRecordOutputPath()
@@ -393,7 +449,7 @@ private:
 
 	obs_output_t *output_ = nullptr;
 	obs_encoder_t *videoEncoder_ = nullptr;
-	obs_encoder_t *audioEncoder_ = nullptr;
+	obs_encoder_t *audioEncoders_[MAX_AUDIO_MIXES] = {};
 
 	bool bufferActive_ = false;
 	bool playing_ = false;
@@ -455,9 +511,11 @@ ReplayDock::~ReplayDock()
 		obs_encoder_release(videoEncoder_);
 		videoEncoder_ = nullptr;
 	}
-	if (audioEncoder_) {
-		obs_encoder_release(audioEncoder_);
-		audioEncoder_ = nullptr;
+	for (int i = 0; i < MAX_AUDIO_MIXES; i++) {
+		if (audioEncoders_[i]) {
+			obs_encoder_release(audioEncoders_[i]);
+			audioEncoders_[i] = nullptr;
+		}
 	}
 }
 
@@ -937,7 +995,7 @@ static obs_encoder_t *createProfileVideoEncoder()
 	return encoder;
 }
 
-/* Builds the encoder pair used by the replay output. The encoders are owned
+/* Builds the encoders used by the replay output. The encoders are owned
  * exclusively by this plugin: borrowing the encoders of OBS' own outputs kept
  * them active, and OBS then failed to apply its own video/audio settings
  * ("Cannot apply a new video_t object while the encoder is active"), leaving
@@ -974,20 +1032,37 @@ void ReplayDock::bindEncoders()
 	if (videoEncoder_)
 		obs_output_set_video_encoder(output_, videoEncoder_);
 
-	if (!audioEncoder_) {
-		obs_data_t *audioSettings = obs_data_create();
-		obs_data_set_int(audioSettings, "bitrate", 160);
-		audioEncoder_ = obs_audio_encoder_create("ffmpeg_aac", "obs-replay-pro-audio", audioSettings, 0, nullptr);
-		obs_data_release(audioSettings);
+	/* One AAC encoder per track selected in the OBS recording settings, bound
+	 * to contiguous output slots: the export muxer walks the slots until it
+	 * finds an empty one, so the selection must stay packed. */
+	const int tracks = nativeRecordTracksMask();
+	int audioSlots = 0;
 
-		if (audioEncoder_)
-			obs_encoder_set_audio(audioEncoder_, obs_get_audio());
-		else
-			blog(LOG_WARNING, "[obs-replay-pro] failed to create the AAC encoder");
+	for (int i = 0; i < MAX_AUDIO_MIXES; i++) {
+		if ((tracks & (1 << i)) == 0)
+			continue;
+
+		if (!audioEncoders_[i]) {
+			obs_data_t *audioSettings = obs_data_create();
+			obs_data_set_int(audioSettings, "bitrate", nativeRecordAudioBitrateKbps(i));
+			const std::string name = "obs-replay-pro-audio-" + std::to_string(i + 1);
+			audioEncoders_[i] =
+				obs_audio_encoder_create("ffmpeg_aac", name.c_str(), audioSettings, i, nullptr);
+			obs_data_release(audioSettings);
+
+			if (audioEncoders_[i])
+				obs_encoder_set_audio(audioEncoders_[i], obs_get_audio());
+			else
+				blog(LOG_WARNING, "[obs-replay-pro] failed to create the AAC encoder for track %d", i + 1);
+		}
+
+		if (audioEncoders_[i])
+			obs_output_set_audio_encoder(output_, audioEncoders_[i], audioSlots++);
 	}
 
-	if (audioEncoder_)
-		obs_output_set_audio_encoder(output_, audioEncoder_, 0);
+	/* Drop encoders left in higher slots by a previous track selection. */
+	for (; audioSlots < MAX_AUDIO_MIXES; audioSlots++)
+		obs_output_set_audio_encoder(output_, nullptr, audioSlots);
 }
 
 void ReplayDock::toggleBuffer()
