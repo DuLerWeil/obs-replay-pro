@@ -16,12 +16,16 @@ static const char core_marker;
 
 typedef const char *(__cdecl *core_version_fn)(void);
 typedef const char *(__cdecl *core_mux_args_fn)(const struct replay_core_mux_request *request, size_t *len);
+typedef struct replay_core_prepared_packet *(__cdecl *core_plan_packets_fn)(const struct replay_core_packet_meta *packets,
+									    size_t count, int64_t base_offset_usec,
+									    size_t *out_count);
 typedef void(__cdecl *core_free_fn)(const char *args);
 
 static INIT_ONCE core_once = INIT_ONCE_STATIC_INIT;
 static HMODULE core_module;
 static core_version_fn core_version;
 static core_mux_args_fn core_mux_args;
+static core_plan_packets_fn core_plan_packets;
 static core_free_fn core_free_args;
 
 static BOOL CALLBACK load_core(PINIT_ONCE once, PVOID parameter, PVOID *context)
@@ -65,13 +69,15 @@ static BOOL CALLBACK load_core(PINIT_ONCE once, PVOID parameter, PVOID *context)
 
 	core_version = (core_version_fn)GetProcAddress(core_module, "replay_core_version");
 	core_mux_args = (core_mux_args_fn)GetProcAddress(core_module, "replay_core_build_mux_args");
+	core_plan_packets = (core_plan_packets_fn)GetProcAddress(core_module, "replay_core_plan_packets");
 	core_free_args = (core_free_fn)GetProcAddress(core_module, "replay_core_free_args");
 
-	if (!core_version || !core_mux_args || !core_free_args) {
+	if (!core_version || !core_mux_args || !core_plan_packets || !core_free_args) {
 		FreeLibrary(core_module);
 		core_module = NULL;
 		core_version = NULL;
 		core_mux_args = NULL;
+		core_plan_packets = NULL;
 		core_free_args = NULL;
 	}
 
@@ -110,6 +116,23 @@ void replay_core_free_args(const char *args)
 	}
 }
 
+struct replay_core_prepared_packet *replay_core_plan_packets(const struct replay_core_packet_meta *packets,
+							    size_t count, int64_t base_offset_usec, size_t *out_count)
+{
+	if (out_count) {
+		*out_count = 0;
+	}
+	if (!packets || !count || !out_count || !replay_core_available()) {
+		return NULL;
+	}
+	return core_plan_packets(packets, count, base_offset_usec, out_count);
+}
+
+void replay_core_free_prepared(const struct replay_core_prepared_packet *prepared)
+{
+	replay_core_free_args((const char *)prepared);
+}
+
 #else
 
 bool replay_core_available(void)
@@ -134,6 +157,23 @@ const char *replay_core_build_mux_args(const struct replay_core_mux_request *req
 void replay_core_free_args(const char *args)
 {
 	(void)args;
+}
+
+struct replay_core_prepared_packet *replay_core_plan_packets(const struct replay_core_packet_meta *packets,
+							    size_t count, int64_t base_offset_usec, size_t *out_count)
+{
+	(void)packets;
+	(void)count;
+	(void)base_offset_usec;
+	if (out_count) {
+		*out_count = 0;
+	}
+	return NULL;
+}
+
+void replay_core_free_prepared(const struct replay_core_prepared_packet *prepared)
+{
+	(void)prepared;
 }
 
 #endif

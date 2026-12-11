@@ -3,11 +3,12 @@
 // It is built as a C shared library (-buildmode=c-shared) and loaded on demand
 // by src/core-bridge.c. The C/C++ side keeps everything that needs libobs or
 // Qt; this side owns the replay logic that does not: the ffmpeg-mux command
-// line, and (in later stages) the buffer index and export planning.
+// line and the packet plan of an export.
 package main
 
 /*
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 // Keep these layouts in sync with src/core-bridge.h.
@@ -45,6 +46,23 @@ typedef struct replay_core_mux_request {
 	const replay_core_audio_track *audio;
 	int audio_count;
 } replay_core_mux_request;
+
+typedef struct replay_core_packet_meta {
+	int64_t dts_usec;
+	int64_t dts;
+	int64_t pts;
+	int64_t timebase_den;
+	int32_t packet_type;
+	uint32_t track_idx;
+} replay_core_packet_meta;
+
+typedef struct replay_core_prepared_packet {
+	int32_t source_index;
+	int32_t reserved;
+	int64_t dts_usec;
+	int64_t dts;
+	int64_t pts;
+} replay_core_prepared_packet;
 */
 import "C"
 
@@ -52,6 +70,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/DuLerWeil/obs-replay-pro/core/internal/exportplan"
 	"github.com/DuLerWeil/obs-replay-pro/core/internal/muxargs"
 )
 
@@ -133,6 +152,51 @@ func replay_core_build_mux_args(request *C.replay_core_mux_request, outLen *C.si
 //export replay_core_free_args
 func replay_core_free_args(args *C.char) {
 	C.free(unsafe.Pointer(args))
+}
+
+//export replay_core_plan_packets
+func replay_core_plan_packets(packets *C.replay_core_packet_meta, count C.size_t, baseOffsetUsec C.int64_t,
+	outCount *C.size_t) *C.replay_core_prepared_packet {
+	if outCount != nil {
+		*outCount = 0
+	}
+	if packets == nil || count == 0 || outCount == nil {
+		return nil
+	}
+
+	metas := unsafe.Slice(packets, int(count))
+	converted := make([]exportplan.Packet, len(metas))
+	for i, meta := range metas {
+		converted[i] = exportplan.Packet{
+			Type:        int32(meta.packet_type),
+			TrackIdx:    uint32(meta.track_idx),
+			DtsUsec:     int64(meta.dts_usec),
+			Dts:         int64(meta.dts),
+			Pts:         int64(meta.pts),
+			TimebaseDen: int64(meta.timebase_den),
+		}
+	}
+
+	plan := exportplan.Plan(converted, int64(baseOffsetUsec))
+	if len(plan) == 0 {
+		return nil
+	}
+
+	buffer := C.malloc(C.size_t(len(plan)) * C.size_t(unsafe.Sizeof(C.replay_core_prepared_packet{})))
+	if buffer == nil {
+		return nil
+	}
+
+	out := unsafe.Slice((*C.replay_core_prepared_packet)(buffer), len(plan))
+	for i, entry := range plan {
+		out[i].source_index = int32(entry.SourceIndex)
+		out[i].dts_usec = entry.DtsUsec
+		out[i].dts = entry.Dts
+		out[i].pts = entry.Pts
+	}
+
+	*outCount = C.size_t(len(plan))
+	return (*C.replay_core_prepared_packet)(buffer)
 }
 
 func main() {}

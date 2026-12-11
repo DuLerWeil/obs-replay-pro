@@ -1433,6 +1433,79 @@ static void insert_packet(mux_packets_t *packets, struct encoder_packet *packet,
 	da_insert(*packets, idx, &pkt);
 }
 
+/* Applies a plan entry to a reference of the source packet and inserts it in
+ * dts_usec order, so a merged export keeps landing packets interleaved with the
+ * ones already prepared. */
+static void insert_prepared_packet(mux_packets_t *packets, struct encoder_packet *source,
+				   const struct replay_core_prepared_packet *prepared)
+{
+	struct encoder_packet pkt;
+
+	obs_encoder_packet_ref(&pkt, source);
+	pkt.dts_usec = (int64_t)prepared->dts_usec;
+	pkt.dts = (int64_t)prepared->dts;
+	pkt.pts = (int64_t)prepared->pts;
+
+	size_t idx;
+	for (idx = packets->num; idx > 0; idx--) {
+		if (packets->array[idx - 1].dts_usec < pkt.dts_usec) {
+			break;
+		}
+	}
+
+	da_insert(*packets, idx, &pkt);
+}
+
+/* Orders the snapshot through the Go core. Returns false when the core is
+ * missing or rejected the request, so the caller can fall back to the C
+ * reordering below. */
+static bool replay_prepare_packets_from_core(struct ffmpeg_muxer *stream, replay_buffer_snapshot_t *snapshot,
+					    size_t num_packets, int64_t base_offset_usec)
+{
+	if (!replay_core_available() || num_packets == 0) {
+		return false;
+	}
+
+	struct replay_core_packet_meta *metas = bmalloc(sizeof(*metas) * num_packets);
+	if (!metas) {
+		return false;
+	}
+
+	for (size_t i = 0; i < num_packets; i++) {
+		struct encoder_packet *pkt = replay_buffer_snapshot_get_packet(snapshot, i);
+
+		metas[i].dts_usec = pkt->dts_usec;
+		metas[i].dts = pkt->dts;
+		metas[i].pts = pkt->pts;
+		metas[i].timebase_den = pkt->timebase_den;
+		metas[i].packet_type = (int32_t)pkt->type;
+		metas[i].track_idx = pkt->track_idx;
+	}
+
+	size_t planned = 0;
+	struct replay_core_prepared_packet *plan =
+		replay_core_plan_packets(metas, num_packets, base_offset_usec, &planned);
+	bfree(metas);
+
+	if (!plan || planned != num_packets) {
+		replay_core_free_prepared(plan);
+		return false;
+	}
+
+	for (size_t i = 0; i < planned; i++) {
+		const int32_t source = plan[i].source_index;
+		if (source < 0 || (size_t)source >= num_packets) {
+			continue;
+		}
+
+		insert_prepared_packet(&stream->mux_packets,
+				       replay_buffer_snapshot_get_packet(snapshot, (size_t)source), &plan[i]);
+	}
+
+	replay_core_free_prepared(plan);
+	return true;
+}
+
 static void replay_free_mux_packets(struct ffmpeg_muxer *stream)
 {
 	for (size_t i = 0; i < stream->mux_packets.num; i++) {
@@ -1752,6 +1825,10 @@ static void replay_prepare_packets(struct ffmpeg_muxer *stream, replay_buffer_sn
 	const size_t num_packets = replay_buffer_snapshot_get_packet_count(snapshot);
 
 	da_reserve(stream->mux_packets, stream->mux_packets.num + num_packets);
+
+	if (replay_prepare_packets_from_core(stream, snapshot, num_packets, base_offset_usec)) {
+		return;
+	}
 
 	/* ---------------------------- */
 	/* reorder packets */
