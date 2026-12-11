@@ -1710,8 +1710,8 @@ void ReplayDock::applyModelEffects(const replay_core_dock_effects &effects)
 	if (effects.status_changed)
 		applyExportStatusText();
 
-	if (effects.interval_ms > 0)
-		timer_->setInterval(effects.interval_ms);
+	if (effects.playback_interval_ms > 0)
+		timer_->setInterval(effects.playback_interval_ms);
 
 	if (effects.changed)
 		updateControls();
