@@ -47,6 +47,9 @@ public:
 	 * row. -1 means none. */
 	void setHighlightedSelection(int index);
 	int highlightedSelection() const { return highlightedIndex_; }
+	/* Handle of the Go model, shared with the dock that orchestrates this
+	 * widget. */
+	void *coreModel() const { return model_; }
 	/* Snaps the nearest end of the last selection to the given time, the way a
 	 * double click on the playhead marker works in the replay panel. */
 	void moveSelectionEndpoint(qint64 usec);

@@ -1,5 +1,6 @@
 #include "replay-dock.h"
 
+#include "core-bridge.h"
 #include "replay-interface.h"
 #include "replay-timeline.hpp"
 
@@ -214,6 +215,18 @@ QString formatDuration(qint64 usec)
 	return QString("%1:%2.%3").arg(min, 2, 10, zero).arg(sec, 2, 10, zero).arg(ms, 3, 10, zero);
 }
 
+/* Wall clocks handed to the core, which owns the playback schedule and the
+ * preview throttle. */
+qint64 nowMs()
+{
+	return (qint64)(os_gettime_ns() / 1000000);
+}
+
+int64_t nowNs()
+{
+	return (int64_t)os_gettime_ns();
+}
+
 /* The replay panel's own artwork, packed with the plugin, so the transport and
  * save actions look like the panel this dock extends. */
 QIcon replayIcon(const char *name)
@@ -415,8 +428,9 @@ private:
 	void pollExportStatus();
 	void updatePreviewFrame();
 	void advancePlayback();
-	void requestPreview(qint64 usec);
 	void seekTo(qint64 usec);
+	void scrubTo(qint64 usec);
+	void goLive();
 	void alignSelectionToPlayhead(qint64 usec);
 	void exportSelections(int mode);
 	void exportAll();
@@ -428,7 +442,15 @@ private:
 	void updateControls();
 	void showExportError(int error);
 
-	qint64 currentPlayhead() const { return playhead_; }
+	/* The panel state itself lives in the Go core; these helpers fold one call's
+	 * effects into the widgets and into libobs. */
+	replay_core_dock_state dockSnapshot() const;
+	void applyModelEffects(const replay_core_dock_effects &effects);
+	void sendPlayerStop();
+	void startPlaybackSession(int64_t startUsec);
+	void requestPreviewFrame(int64_t usec, uint64_t requestId);
+	void applyExportStatusText();
+	std::vector<int64_t> collectExportRanges(bool all) const;
 
 	ReplayPreview *preview_ = nullptr;
 	ReplayTimeline *timeline_ = nullptr;
@@ -451,31 +473,25 @@ private:
 	obs_encoder_t *videoEncoder_ = nullptr;
 	obs_encoder_t *audioEncoders_[MAX_AUDIO_MIXES] = {};
 
-	bool bufferActive_ = false;
-	bool playing_ = false;
-	bool previewPending_ = false;
-	bool followPlayhead_ = true;
+	/* Handle of the Go dock model that owns the panel state. */
+	void *model_ = nullptr;
+	/* Ticket of the preview decode in flight, handed back by the core. */
+	uint64_t previewRequestId_ = 0;
+
 	bool panelCollapsed_ = false;
 	int hotkeySyncTicks_ = 0;
 	int maxTimeSec_ = -1;
 	QString outputPath_;
-
-	uint64_t previewRequestId_ = 0;
-	qint64 lastPreviewRequestMs_ = 0;
-	qint64 bufferStart_ = 0;
-	qint64 bufferEnd_ = 0;
-	qint64 playhead_ = 0;
-
-	qint64 playStartUsec_ = 0;
-	qint64 playEndUsec_ = 0;
-	uint64_t playStartNs_ = 0;
-
-	int lastExportState_ = REPLAY_EXPORT_IDLE;
 };
 
 ReplayDock::ReplayDock(QWidget *parent) : QWidget(parent)
 {
 	buildUi();
+
+	/* The dock orchestrates the timeline, so its model is created once the
+	 * widget's own model exists. */
+	model_ = replay_core_dock_create(timeline_->coreModel());
+
 	syncMaxTime();
 	loadDockState();
 
@@ -485,6 +501,7 @@ ReplayDock::ReplayDock(QWidget *parent) : QWidget(parent)
 
 	rebuildSelectionList();
 	updateControls();
+	refreshBufferState();
 }
 
 ReplayDock::~ReplayDock()
@@ -493,13 +510,12 @@ ReplayDock::~ReplayDock()
 		timer_->stop();
 
 	if (output_) {
-		if (playing_) {
+		if (dockSnapshot().playing) {
 			uint8_t stack[512];
 			calldata_t cd;
 			calldata_init_fixed(&cd, stack, sizeof(stack));
 			proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_PLAYER_STOP, &cd);
 			calldata_free(&cd);
-			playing_ = false;
 		}
 
 		obs_output_stop(output_);
@@ -516,6 +532,12 @@ ReplayDock::~ReplayDock()
 			obs_encoder_release(audioEncoders_[i]);
 			audioEncoders_[i] = nullptr;
 		}
+	}
+
+	/* The dock never outlives the timeline it reads selections from. */
+	if (model_) {
+		replay_core_dock_destroy(model_);
+		model_ = nullptr;
 	}
 }
 
@@ -724,27 +746,10 @@ void ReplayDock::buildUi()
 	timelineLayout->addLayout(timelineControls);
 	root->addWidget(timelineCard);
 
-	timeline_->setOnPlayheadChanged([this](qint64 usec) {
-		if (playing_)
-			stopPlayback();
-		followPlayhead_ = false;
-		playhead_ = usec;
-
-		/* Scrubbing emits a position for every mouse move; throttle the decode
-		 * requests so the preview does not fall behind. */
-		const qint64 now = (qint64)(os_gettime_ns() / 1000000);
-		if (now - lastPreviewRequestMs_ >= 120)
-			requestPreview(usec);
-	});
-	timeline_->setOnGoLive([this]() {
-		if (!bufferActive_ || bufferEnd_ <= bufferStart_)
-			return;
-
-		followPlayhead_ = true;
-		playhead_ = bufferEnd_;
-		timeline_->setPlayhead(bufferEnd_);
-		requestPreview(bufferEnd_);
-	});
+	/* The core owns the live follow and the scrub throttle; the widget only
+	 * forwards the gesture. */
+	timeline_->setOnPlayheadChanged([this](qint64 usec) { scrubTo(usec); });
+	timeline_->setOnGoLive([this]() { goLive(); });
 	timeline_->setOnSelectionsChanged([this]() {
 		rebuildSelectionList();
 		updateControls();
@@ -838,8 +843,6 @@ void ReplayDock::buildUi()
 
 	setPanelCollapsed(false);
 	positionFloatingControls();
-	updateControls();
-	refreshBufferState();
 }
 
 void ReplayDock::ensureOutput()
@@ -1085,11 +1088,10 @@ void ReplayDock::startBuffer()
 
 	bindEncoders();
 	syncMaxTime();
-	followPlayhead_ = true;
 	if (!obs_output_start(output_))
 		blog(LOG_WARNING, "[obs-replay-pro] failed to start the replay buffer");
 
-	updateControls();
+	refreshBufferState();
 }
 
 void ReplayDock::stopBuffer()
@@ -1099,7 +1101,7 @@ void ReplayDock::stopBuffer()
 
 	stopPlayback();
 	obs_output_stop(output_);
-	updateControls();
+	refreshBufferState();
 }
 
 void ReplayDock::syncMaxTime()
@@ -1121,8 +1123,9 @@ void ReplayDock::syncMaxTime()
 		calldata_free(&cd);
 	}
 
-	timeline_->setMaxDuration((qint64)maxTimeSec_ * 1000000);
-	timeline_->resetZoom();
+	replay_core_dock_effects effects{};
+	replay_core_dock_set_max_time(model_, (int64_t)maxTimeSec_ * 1000000, &effects);
+	applyModelEffects(effects);
 }
 
 void ReplayDock::syncOutputPath()
@@ -1207,7 +1210,7 @@ bool ReplayDock::eventFilter(QObject *watched, QEvent *event)
  * selection to the keyframe the playhead sits on, like the replay panel. */
 void ReplayDock::alignSelectionToPlayhead(qint64 usec)
 {
-	if (!output_ || !bufferActive_)
+	if (!output_ || !dockSnapshot().buffer_active)
 		return;
 
 	uint8_t stack[512];
@@ -1247,58 +1250,20 @@ void ReplayDock::saveDockState()
 	config_save_safe(config, "tmp", nullptr);
 }
 
+/* The core decides whether this press pauses or starts, and where playback
+ * begins; the shell only reports the answer of the player proc. */
 void ReplayDock::togglePlayback()
 {
-	if (playing_) {
-		stopPlayback();
-		seekTo(currentPlayhead());
-		return;
-	}
-
-	if (!bufferActive_ || bufferEnd_ <= bufferStart_)
-		return;
-
-	qint64 start = playhead_;
-	if (start < bufferStart_ || start >= bufferEnd_)
-		start = bufferStart_;
-
-	uint8_t stack[512];
-	calldata_t cd;
-	calldata_init_fixed(&cd, stack, sizeof(stack));
-	calldata_set_int(&cd, "time_usec", start);
-	proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_PLAYER_START, &cd);
-	const int accepted = (int)calldata_int(&cd, "accepted");
-	calldata_free(&cd);
-
-	if (!accepted)
-		return;
-
-	playing_ = true;
-	followPlayhead_ = false;
-	playStartUsec_ = start;
-	playEndUsec_ = bufferEnd_;
-	playStartNs_ = os_gettime_ns();
-	timer_->setInterval(16);
-	updateControls();
+	replay_core_dock_effects effects{};
+	replay_core_dock_toggle_playback(model_, nowMs(), &effects);
+	applyModelEffects(effects);
 }
 
 void ReplayDock::stopPlayback()
 {
-	if (!playing_)
-		return;
-
-	playing_ = false;
-
-	if (output_) {
-		uint8_t stack[512];
-		calldata_t cd;
-		calldata_init_fixed(&cd, stack, sizeof(stack));
-		proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_PLAYER_STOP, &cd);
-		calldata_free(&cd);
-	}
-
-	timer_->setInterval(50);
-	updateControls();
+	replay_core_dock_effects effects{};
+	replay_core_dock_stop_playback(model_, &effects);
+	applyModelEffects(effects);
 }
 
 void ReplayDock::onTimer()
@@ -1306,16 +1271,17 @@ void ReplayDock::onTimer()
 	refreshBufferState();
 	pollExportStatus();
 
-	if (playing_) {
+	/* The core picks the branch: the playback schedule, the decode still in
+	 * flight, or the idle heartbeat that refreshes the still. */
+	const replay_core_dock_state snapshot = dockSnapshot();
+	if (snapshot.playing) {
 		advancePlayback();
-	} else if (previewPending_) {
+	} else if (snapshot.preview_pending) {
 		updatePreviewFrame();
-	} else if (bufferActive_ && bufferEnd_ > bufferStart_ && isVisible()) {
-		const qint64 now = (qint64)(os_gettime_ns() / 1000000);
-		if (now - lastPreviewRequestMs_ >= 500) {
-			lastPreviewRequestMs_ = now;
-			requestPreview(followPlayhead_ ? bufferEnd_ : playhead_);
-		}
+	} else {
+		replay_core_dock_effects effects{};
+		replay_core_dock_tick_preview(model_, nowMs(), isVisible() ? 1 : 0, &effects);
+		applyModelEffects(effects);
 	}
 
 	updateControls();
@@ -1330,45 +1296,16 @@ void ReplayDock::onTimer()
 	}
 }
 
+/* Folds one poll of the output into the core, which drives the buffer
+ * lifecycle: switching on follows the live edge, switching off drops the
+ * preview, the range and the playhead. */
 void ReplayDock::refreshBufferState()
 {
-	const bool active = output_ && obs_output_active(output_);
+	replay_core_dock_effects effects{};
 
-	if (active != bufferActive_) {
-		bufferActive_ = active;
-
-		if (active) {
-			followPlayhead_ = true;
-			bufferStart_ = 0;
-			bufferEnd_ = 0;
-			playhead_ = 0;
-			timeline_->setRange(0, 0);
-			timeline_->setMaxDuration((qint64)maxTimeSec_ * 1000000);
-			timeline_->resetZoom();
-			preview_->clearImage();
-			previewPending_ = false;
-			lastPreviewRequestMs_ = 0;
-			lastExportState_ = REPLAY_EXPORT_IDLE;
-			exportStatusLabel_->clear();
-		} else {
-			stopPlayback();
-			preview_->clearImage();
-			previewPending_ = false;
-			bufferStart_ = 0;
-			bufferEnd_ = 0;
-			playhead_ = 0;
-			timeline_->setRange(0, 0);
-			timeline_->setPlayhead(0);
-			timeline_->setMaxDuration((qint64)maxTimeSec_ * 1000000);
-			timeline_->resetZoom();
-			exportStatusLabel_->clear();
-		}
-
-		updateControls();
-	}
-
-	if (!active) {
-		timeline_->setMaxDuration((qint64)maxTimeSec_ * 1000000);
+	if (!output_ || !obs_output_active(output_)) {
+		replay_core_dock_sync_buffer(model_, 0, 0, 0, 0, &effects);
+		applyModelEffects(effects);
 		return;
 	}
 
@@ -1379,29 +1316,13 @@ void ReplayDock::refreshBufferState()
 
 	const qint64 start = (qint64)calldata_int(&cd, "start_time_usec");
 	const qint64 end = (qint64)calldata_int(&cd, "end_time_usec");
+	/* The axis length comes from the buffer's configured duration, not from how
+	 * much has been buffered so far. */
 	const qint64 maxTime = (qint64)calldata_int(&cd, "max_time_usec");
 	calldata_free(&cd);
 
-	/* The axis length comes from the buffer's configured duration, not from how
-	 * much has been buffered so far. */
-	if (maxTime > 0)
-		timeline_->setMaxDuration(maxTime);
-
-	bufferStart_ = start;
-	bufferEnd_ = end;
-
-	if (end > start) {
-		timeline_->setRange(start, end);
-		if (followPlayhead_) {
-			playhead_ = end;
-			timeline_->setPlayhead(end);
-		} else if (playhead_ < start) {
-			playhead_ = start;
-			timeline_->setPlayhead(start);
-		}
-	} else {
-		timeline_->setRange(0, 0);
-	}
+	replay_core_dock_sync_buffer(model_, 1, start, end, maxTime, &effects);
+	applyModelEffects(effects);
 }
 
 void ReplayDock::pollExportStatus()
@@ -1417,27 +1338,9 @@ void ReplayDock::pollExportStatus()
 	const int error = (int)calldata_int(&cd, "error");
 	calldata_free(&cd);
 
-	if (state == lastExportState_)
-		return;
-
-	lastExportState_ = state;
-
-	switch (state) {
-	case REPLAY_EXPORT_RUNNING:
-		exportStatusLabel_->setText(T("ReplayPro.Exporting"));
-		break;
-	case REPLAY_EXPORT_DONE:
-		exportStatusLabel_->setText(T("ReplayPro.ExportDone"));
-		break;
-	case REPLAY_EXPORT_FAILED:
-		showExportError(error);
-		break;
-	case REPLAY_EXPORT_IDLE:
-	default:
-		break;
-	}
-
-	updateControls();
+	replay_core_dock_effects effects{};
+	replay_core_dock_apply_export_status(model_, state, error, &effects);
+	applyModelEffects(effects);
 }
 
 void ReplayDock::updatePreviewFrame()
@@ -1449,18 +1352,18 @@ void ReplayDock::updatePreviewFrame()
 
 	if (!callFrameCopy(output_, previewRequestId_, nullptr, 0, &status, &width, &height, &size)) {
 		if (status != REPLAY_FRAME_PENDING)
-			previewPending_ = false;
+			replay_core_dock_set_preview_pending(model_, 0);
 		return;
 	}
 
 	if (width <= 0 || height <= 0 || size == 0) {
-		previewPending_ = false;
+		replay_core_dock_set_preview_pending(model_, 0);
 		return;
 	}
 
 	QImage image(width, height, QImage::Format_RGBA8888);
 	if ((size_t)image.sizeInBytes() < size) {
-		previewPending_ = false;
+		replay_core_dock_set_preview_pending(model_, 0);
 		return;
 	}
 
@@ -1469,14 +1372,18 @@ void ReplayDock::updatePreviewFrame()
 		return;
 	}
 
-	previewPending_ = false;
+	replay_core_dock_set_preview_pending(model_, 0);
 	preview_->setImage(image);
 }
 
+/* The core owns the playback clock and decides when the session ends; the
+ * shell only decodes the frame it reports as due. */
 void ReplayDock::advancePlayback()
 {
-	const qint64 elapsedUsec = (qint64)((os_gettime_ns() - playStartNs_) / 1000);
-	const qint64 target = playStartUsec_ + elapsedUsec;
+	if (!output_)
+		return;
+
+	const int64_t target = replay_core_dock_playback_target(model_, nowNs());
 
 	int status = REPLAY_PLAYBACK_FAILED;
 	int width = 0;
@@ -1484,29 +1391,19 @@ void ReplayDock::advancePlayback()
 	size_t size = 0;
 	int64_t dts = 0;
 
+	replay_core_dock_effects effects{};
+
 	if (!callNextPlaybackFrame(output_, nullptr, 0, target, &status, &width, &height, &size, &dts)) {
-		if (status == REPLAY_PLAYBACK_END) {
-			const qint64 end = playEndUsec_;
-			stopPlayback();
-			seekTo(end);
-		} else if (status == REPLAY_PLAYBACK_FAILED) {
-			stopPlayback();
-		}
+		replay_core_dock_playback_frame(model_, nowMs(), status, dts, target, 0, 0, 0, &effects);
+		applyModelEffects(effects);
 		return;
 	}
 
-	if (dts >= playEndUsec_) {
-		const qint64 end = playEndUsec_;
-		stopPlayback();
-		seekTo(end);
-		return;
-	}
+	replay_core_dock_playback_frame(model_, nowMs(), status, dts, target, width, height, (int64_t)size, &effects);
+	applyModelEffects(effects);
 
 	/* The frame is decoded but not due yet; keep it queued. */
-	if (dts > target)
-		return;
-
-	if (width <= 0 || height <= 0 || size == 0)
+	if (!effects.frame_due)
 		return;
 
 	QImage image(width, height, QImage::Format_RGBA8888);
@@ -1519,20 +1416,22 @@ void ReplayDock::advancePlayback()
 	}
 
 	preview_->setImage(image);
-	playhead_ = dts;
-	timeline_->setPlayhead(dts);
+
+	replay_core_dock_effects advanced{};
+	replay_core_dock_playback_advanced(model_, dts, &advanced);
+	applyModelEffects(advanced);
 }
 
-void ReplayDock::requestPreview(qint64 usec)
+/* Issues the decode request the core asked for and reports whether libobs
+ * accepted it, so the core knows a frame is still in flight. */
+void ReplayDock::requestPreviewFrame(int64_t usec, uint64_t requestId)
 {
-	previewPending_ = false;
+	previewRequestId_ = requestId;
 
 	if (!output_ || !obs_output_active(output_)) {
-		preview_->clearImage();
+		replay_core_dock_set_preview_pending(model_, 0);
 		return;
 	}
-
-	const uint64_t requestId = ++previewRequestId_;
 
 	uint8_t stack[1024];
 	calldata_t cd;
@@ -1543,27 +1442,40 @@ void ReplayDock::requestPreview(qint64 usec)
 	const int accepted = (int)calldata_int(&cd, "accepted");
 	calldata_free(&cd);
 
-	previewPending_ = accepted != 0;
-	lastPreviewRequestMs_ = (qint64)(os_gettime_ns() / 1000000);
+	replay_core_dock_set_preview_pending(model_, accepted != 0 ? 1 : 0);
 }
 
 void ReplayDock::seekTo(qint64 usec)
 {
-	followPlayhead_ = false;
-	playhead_ = usec;
-	timeline_->setPlayhead(usec);
-	requestPreview(usec);
+	replay_core_dock_effects effects{};
+	replay_core_dock_seek(model_, usec, nowMs(), &effects);
+	applyModelEffects(effects);
+}
+
+void ReplayDock::scrubTo(qint64 usec)
+{
+	replay_core_dock_effects effects{};
+	replay_core_dock_scrub(model_, usec, nowMs(), &effects);
+	applyModelEffects(effects);
+}
+
+void ReplayDock::goLive()
+{
+	replay_core_dock_effects effects{};
+	replay_core_dock_go_live(model_, nowMs(), &effects);
+	applyModelEffects(effects);
 }
 
 void ReplayDock::seekToKeyframe(bool forward)
 {
-	if (!output_ || !bufferActive_)
+	const replay_core_dock_state snapshot = dockSnapshot();
+	if (!output_ || !snapshot.can_seek_keyframe)
 		return;
 
 	uint8_t stack[512];
 	calldata_t cd;
 	calldata_init_fixed(&cd, stack, sizeof(stack));
-	calldata_set_int(&cd, "time_usec", playhead_);
+	calldata_set_int(&cd, "time_usec", (long long)snapshot.playhead);
 	proc_handler_call(obs_output_get_proc_handler(output_),
 			  forward ? REPLAY_PROC_FIND_NEXT_KEYFRAME : REPLAY_PROC_FIND_PREV_KEYFRAME, &cd);
 	const long long ordinal = calldata_int(&cd, "ordinal");
@@ -1574,32 +1486,39 @@ void ReplayDock::seekToKeyframe(bool forward)
 		return;
 
 	stopPlayback();
-	seekTo(std::clamp<qint64>(dts, bufferStart_, bufferEnd_));
+	seekTo(std::clamp<qint64>(dts, snapshot.buffer_start, snapshot.buffer_end));
 }
 
 void ReplayDock::exportSelections(int mode)
 {
-	const QVector<ReplaySelection> &selections = timeline_->selections();
-	if (selections.isEmpty())
-		return;
-
-	std::vector<int64_t> ranges;
-	ranges.reserve((size_t)selections.size() * 2);
-	for (const ReplaySelection &selection : selections) {
-		ranges.push_back(selection.startUsec);
-		ranges.push_back(selection.endUsec);
-	}
-
-	exportRanges(ranges, mode);
+	exportRanges(collectExportRanges(false), mode);
 }
 
 void ReplayDock::exportAll()
 {
-	if (bufferEnd_ <= bufferStart_)
-		return;
-
 	/* The whole buffered window is just a single-range export. */
-	exportRanges({bufferStart_, bufferEnd_}, REPLAY_EXPORT_MODE_SEPARATE);
+	exportRanges(collectExportRanges(true), REPLAY_EXPORT_MODE_SEPARATE);
+}
+
+/* The selections in list order, or the whole window, as the flat start/end
+ * pairs the export proc expects. */
+std::vector<int64_t> ReplayDock::collectExportRanges(bool all) const
+{
+	const int32_t total = replay_core_dock_export_ranges(model_, all ? 1 : 0, nullptr, 0);
+	if (total <= 0)
+		return {};
+
+	std::vector<replay_core_dock_range> ranges((size_t)total);
+	replay_core_dock_export_ranges(model_, all ? 1 : 0, ranges.data(), total);
+
+	std::vector<int64_t> flat;
+	flat.reserve(ranges.size() * 2);
+	for (const replay_core_dock_range &range : ranges) {
+		flat.push_back(range.start_usec);
+		flat.push_back(range.end_usec);
+	}
+
+	return flat;
 }
 
 void ReplayDock::exportRanges(const std::vector<int64_t> &ranges, int mode)
@@ -1631,9 +1550,9 @@ void ReplayDock::exportRanges(const std::vector<int64_t> &ranges, int mode)
 		return;
 	}
 
-	lastExportState_ = REPLAY_EXPORT_RUNNING;
-	exportStatusLabel_->setText(T("ReplayPro.Exporting"));
-	updateControls();
+	replay_core_dock_effects effects{};
+	replay_core_dock_apply_export_status(model_, REPLAY_EXPORT_RUNNING, REPLAY_EXPORT_ERR_NONE, &effects);
+	applyModelEffects(effects);
 }
 
 void ReplayDock::rebuildSelectionList()
@@ -1646,10 +1565,10 @@ void ReplayDock::rebuildSelectionList()
 	const int highlighted = timeline_ ? timeline_->highlightedSelection() : -1;
 	selectionList_->clear();
 
-	const QVector<ReplaySelection> &selections = timeline_->selections();
-	selectionTitle_->setText(QStringLiteral("%1  %2").arg(T("ReplayPro.Selections"), QString::number(selections.size())));
+	const int32_t total = replay_core_dock_rows(model_, nullptr, 0);
+	selectionTitle_->setText(QStringLiteral("%1  %2").arg(T("ReplayPro.Selections"), QString::number(total)));
 
-	if (selections.isEmpty()) {
+	if (total <= 0) {
 		timeline_->setHighlightedSelection(-1);
 		auto *item = new QListWidgetItem(T("ReplayPro.NoSelections"), selectionList_);
 		item->setFlags(Qt::NoItemFlags);
@@ -1657,18 +1576,18 @@ void ReplayDock::rebuildSelectionList()
 		return;
 	}
 
-	for (int i = 0; i < selections.size(); ++i) {
-		const ReplaySelection &selection = selections.at(i);
-		const qint64 start = qMax<qint64>(0, selection.startUsec - bufferStart_);
-		const qint64 end = qMax<qint64>(0, selection.endUsec - bufferStart_);
+	std::vector<replay_core_dock_row> rows((size_t)total);
+	replay_core_dock_rows(model_, rows.data(), total);
+
+	for (const replay_core_dock_row &row : rows) {
 		/* Compact one-line label: the number lives in the colored badge, so the
 		 * text only needs the range and a short span. */
-		const qint64 span = end - start;
-		const QString spanText = span >= 60000000 ? formatDuration(span)
-							  : QString::number(span / 1000000.0, 'f', 2) + QStringLiteral("s");
+		const QString spanText = row.span_usec >= 60000000
+						 ? formatDuration(row.span_usec)
+						 : QString::number(row.span_usec / 1000000.0, 'f', 2) + QStringLiteral("s");
 		auto *item = new QListWidgetItem(T("ReplayPro.Selection")
-							 .arg(formatDuration(start))
-							 .arg(formatDuration(end))
+							 .arg(formatDuration(row.start_usec))
+							 .arg(formatDuration(row.end_usec))
 							 .arg(spanText),
 						 selectionList_);
 		item->setSizeHint(QSize(0, 22));
@@ -1679,19 +1598,19 @@ void ReplayDock::rebuildSelectionList()
 		QPainter painter(&badge);
 		painter.setRenderHint(QPainter::Antialiasing, true);
 		painter.setPen(Qt::NoPen);
-		painter.setBrush(timeline_->selectionColor(i));
+		painter.setBrush(timeline_->selectionColor(row.index));
 		painter.drawRoundedRect(QRectF(0, 0, 16, 16), 3, 3);
 		QFont numberFont = painter.font();
 		numberFont.setPixelSize(10);
 		numberFont.setBold(true);
 		painter.setFont(numberFont);
 		painter.setPen(Qt::white);
-		painter.drawText(QRectF(0, 0, 16, 16), Qt::AlignCenter, QString::number(i + 1));
+		painter.drawText(QRectF(0, 0, 16, 16), Qt::AlignCenter, QString::number(row.index + 1));
 		painter.end();
 		item->setIcon(QIcon(badge));
 	}
 
-	if (highlighted >= 0 && highlighted < selections.size())
+	if (highlighted >= 0 && highlighted < total)
 		selectionList_->setCurrentRow(highlighted);
 }
 
@@ -1708,7 +1627,7 @@ void ReplayDock::deleteSelectionAt(int row)
 	if (!timeline_)
 		return;
 
-	if (row < 0 || row >= timeline_->selections().size())
+	if (row < 0 || row >= dockSnapshot().selection_count)
 		return;
 
 	timeline_->removeSelection(row);
@@ -1718,39 +1637,136 @@ void ReplayDock::deleteSelectionAt(int row)
 
 void ReplayDock::updateControls()
 {
+	const replay_core_dock_state snapshot = dockSnapshot();
+
 	if (powerButton_) {
-		const QString tip = bufferActive_ ? T("ReplayPro.Stop") : T("ReplayPro.Start");
+		const QString tip = snapshot.buffer_active ? T("ReplayPro.Stop") : T("ReplayPro.Start");
 		if (powerButton_->toolTip() != tip)
 			powerButton_->setToolTip(tip);
-		powerButton_->setActive(bufferActive_);
+		powerButton_->setActive(snapshot.buffer_active);
 	}
 	if (playButton_) {
-		const QString tip = playing_ ? T("ReplayPro.Pause") : T("ReplayPro.Play");
+		const QString tip = snapshot.playing ? T("ReplayPro.Pause") : T("ReplayPro.Play");
 		if (playButton_->toolTip() != tip) {
-			playButton_->setIcon(replayIcon(playing_ ? "media_pause" : "media_play"));
+			playButton_->setIcon(replayIcon(snapshot.playing ? "media_pause" : "media_play"));
 			playButton_->setToolTip(tip);
 		}
-		playButton_->setEnabled(bufferActive_ && bufferEnd_ > bufferStart_);
+		playButton_->setEnabled(snapshot.can_play);
 	}
 	if (prevKeyframeButton_)
-		prevKeyframeButton_->setEnabled(bufferActive_);
+		prevKeyframeButton_->setEnabled(snapshot.can_seek_keyframe);
 	if (nextKeyframeButton_)
-		nextKeyframeButton_->setEnabled(bufferActive_);
+		nextKeyframeButton_->setEnabled(snapshot.can_seek_keyframe);
 
 	if (timeline_)
-		timeline_->setEnabled(bufferActive_);
+		timeline_->setEnabled(snapshot.buffer_active);
 
-	const bool exporting = lastExportState_ == REPLAY_EXPORT_RUNNING;
-	const bool hasSelections = timeline_ && !timeline_->selections().isEmpty();
-	const bool multipleSelections = timeline_ && timeline_->selections().size() > 1;
 	if (exportSeparateButton_)
-		exportSeparateButton_->setEnabled(bufferActive_ && hasSelections && !exporting);
+		exportSeparateButton_->setEnabled(snapshot.can_export_separate);
 	if (exportMergeButton_)
-		exportMergeButton_->setEnabled(bufferActive_ && multipleSelections && !exporting);
+		exportMergeButton_->setEnabled(snapshot.can_export_merge);
 	if (exportAllButton_)
-		exportAllButton_->setEnabled(bufferActive_ && bufferEnd_ > bufferStart_ && !exporting);
+		exportAllButton_->setEnabled(snapshot.can_export_all);
 	if (clearButton_)
-		clearButton_->setEnabled(!hasSelections ? false : !exporting);
+		clearButton_->setEnabled(snapshot.can_clear);
+}
+
+/* --------------------------------------------------------------- core glue */
+
+replay_core_dock_state ReplayDock::dockSnapshot() const
+{
+	replay_core_dock_state snapshot = {};
+	replay_core_dock_snapshot(model_, &snapshot);
+	return snapshot;
+}
+
+/* Turns one call's effects into widget and libobs actions, in the order the
+ * core relies on: the player first, then the paint-side mirror, then the
+ * decode requests it scheduled. */
+void ReplayDock::applyModelEffects(const replay_core_dock_effects &effects)
+{
+	if (effects.stop_player)
+		sendPlayerStop();
+
+	if (effects.play_request)
+		startPlaybackSession(effects.play_start_usec);
+
+	if (effects.range_changed)
+		timeline_->setRange(effects.range_start, effects.range_end);
+	if (effects.playhead_changed)
+		timeline_->setPlayhead(effects.playhead_usec);
+	if (effects.max_duration_changed)
+		timeline_->setMaxDuration(effects.max_duration_usec);
+	if (effects.reset_zoom)
+		timeline_->resetZoom();
+	if (effects.clear_preview)
+		preview_->clearImage();
+
+	if (effects.preview_request)
+		requestPreviewFrame(effects.preview_usec, effects.preview_request_id);
+
+	if (effects.status_cleared)
+		exportStatusLabel_->clear();
+	if (effects.status_changed)
+		applyExportStatusText();
+
+	if (effects.interval_ms > 0)
+		timer_->setInterval(effects.interval_ms);
+
+	if (effects.changed)
+		updateControls();
+}
+
+void ReplayDock::sendPlayerStop()
+{
+	if (!output_)
+		return;
+
+	uint8_t stack[512];
+	calldata_t cd;
+	calldata_init_fixed(&cd, stack, sizeof(stack));
+	proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_PLAYER_STOP, &cd);
+	calldata_free(&cd);
+}
+
+/* Reports the player's answer back so the core can start or drop the session. */
+void ReplayDock::startPlaybackSession(int64_t startUsec)
+{
+	int accepted = 0;
+
+	if (output_) {
+		uint8_t stack[512];
+		calldata_t cd;
+		calldata_init_fixed(&cd, stack, sizeof(stack));
+		calldata_set_int(&cd, "time_usec", (long long)startUsec);
+		proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_PLAYER_START, &cd);
+		accepted = (int)calldata_int(&cd, "accepted");
+		calldata_free(&cd);
+	}
+
+	replay_core_dock_effects effects{};
+	replay_core_dock_playback_started(model_, accepted, nowNs(), &effects);
+	applyModelEffects(effects);
+}
+
+void ReplayDock::applyExportStatusText()
+{
+	const replay_core_dock_state snapshot = dockSnapshot();
+
+	switch (snapshot.export_state) {
+	case REPLAY_EXPORT_RUNNING:
+		exportStatusLabel_->setText(T("ReplayPro.Exporting"));
+		break;
+	case REPLAY_EXPORT_DONE:
+		exportStatusLabel_->setText(T("ReplayPro.ExportDone"));
+		break;
+	case REPLAY_EXPORT_FAILED:
+		showExportError(snapshot.export_error);
+		break;
+	case REPLAY_EXPORT_IDLE:
+	default:
+		break;
+	}
 }
 
 void ReplayDock::showExportError(int error)

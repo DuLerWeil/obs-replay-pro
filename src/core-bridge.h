@@ -177,6 +177,105 @@ void replay_core_timeline_wheel(void *timeline, int32_t delta, int32_t x, int32_
 				struct replay_core_timeline_effects *out);
 void replay_core_timeline_leave(void *timeline, struct replay_core_timeline_effects *out);
 
+/* ------------------------------------------------------------------- dock */
+
+/* Paint-side state of the replay dock. The Qt shell enables its controls and
+ * mirrors the timeline from this. */
+struct replay_core_dock_state {
+	int64_t buffer_start;
+	int64_t buffer_end;
+	int64_t max_duration_usec;
+	int64_t playhead;
+	int32_t buffer_active;
+	int32_t follow_live;
+	int32_t playing;
+	int32_t preview_pending;
+	/* REPLAY_EXPORT_* of src/replay-interface.h. */
+	int32_t export_state;
+	int32_t export_error;
+	int32_t selection_count;
+	int32_t can_play;
+	int32_t can_seek_keyframe;
+	int32_t can_export_separate;
+	int32_t can_export_merge;
+	int32_t can_export_all;
+	int32_t can_clear;
+};
+
+/* What one dock call changed. Flags turn into libobs procedure calls, timer
+ * changes, timeline mirrors and paints. */
+struct replay_core_dock_effects {
+	int32_t changed;
+	int32_t range_changed;
+	int32_t playhead_changed;
+	int32_t max_duration_changed;
+	int32_t reset_zoom;
+	int32_t clear_preview;
+	int32_t stop_player;
+	int32_t play_request;
+	int32_t frame_due;
+	int32_t status_cleared;
+	int32_t status_changed;
+	int32_t preview_request;
+	/* 0 keeps the current timer interval. */
+	int32_t playback_interval_ms;
+	int64_t range_start;
+	int64_t range_end;
+	int64_t playhead_usec;
+	int64_t max_duration_usec;
+	int64_t play_start_usec;
+	int64_t preview_usec;
+	uint64_t preview_request_id;
+};
+
+/* One entry of the selections list, offset to the start of the buffer. */
+struct replay_core_dock_row {
+	int64_t start_usec;
+	int64_t end_usec;
+	int64_t span_usec;
+	int32_t index;
+	int32_t reserved;
+};
+
+/* One export range, in the cache's microsecond clock. */
+struct replay_core_dock_range {
+	int64_t start_usec;
+	int64_t end_usec;
+};
+
+/* Creates the dock state on top of the timeline model, or NULL when the core is
+ * unavailable. */
+void *replay_core_dock_create(void *timeline);
+void replay_core_dock_destroy(void *dock);
+
+void replay_core_dock_snapshot(const void *dock, struct replay_core_dock_state *out);
+void replay_core_dock_set_max_time(void *dock, int64_t usec, struct replay_core_dock_effects *out);
+void replay_core_dock_sync_buffer(void *dock, int32_t active, int64_t start_usec, int64_t end_usec,
+				  int64_t max_time_usec, struct replay_core_dock_effects *out);
+void replay_core_dock_seek(void *dock, int64_t usec, int64_t now_ms, struct replay_core_dock_effects *out);
+void replay_core_dock_scrub(void *dock, int64_t usec, int64_t now_ms, struct replay_core_dock_effects *out);
+void replay_core_dock_go_live(void *dock, int64_t now_ms, struct replay_core_dock_effects *out);
+void replay_core_dock_tick_preview(void *dock, int64_t now_ms, int32_t visible,
+				   struct replay_core_dock_effects *out);
+void replay_core_dock_set_preview_pending(void *dock, int32_t pending);
+void replay_core_dock_toggle_playback(void *dock, int64_t now_ms, struct replay_core_dock_effects *out);
+void replay_core_dock_playback_started(void *dock, int32_t accepted, int64_t now_ns,
+				       struct replay_core_dock_effects *out);
+void replay_core_dock_stop_playback(void *dock, struct replay_core_dock_effects *out);
+int64_t replay_core_dock_playback_target(const void *dock, int64_t now_ns);
+void replay_core_dock_playback_frame(void *dock, int64_t now_ms, int32_t status, int64_t dts_usec,
+				     int64_t target_usec, int64_t width, int64_t height, int64_t size,
+				     struct replay_core_dock_effects *out);
+void replay_core_dock_playback_advanced(void *dock, int64_t dts_usec, struct replay_core_dock_effects *out);
+void replay_core_dock_apply_export_status(void *dock, int32_t state, int32_t error,
+					  struct replay_core_dock_effects *out);
+
+/* Copies at most capacity rows and returns the total row count. */
+int32_t replay_core_dock_rows(const void *dock, struct replay_core_dock_row *out, int32_t capacity);
+/* Copies at most capacity export ranges and returns the total range count. */
+int32_t replay_core_dock_export_ranges(const void *dock, int32_t all, struct replay_core_dock_range *out,
+				       int32_t capacity);
+
 #ifdef __cplusplus
 }
 #endif

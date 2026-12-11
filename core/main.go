@@ -105,6 +105,63 @@ typedef struct replay_core_timeline_event {
 	int32_t double_click_ms;
 	int32_t drag_distance;
 } replay_core_timeline_event;
+
+// Dock contract mirrored from src/core-bridge.h.
+typedef struct replay_core_dock_state {
+	int64_t buffer_start;
+	int64_t buffer_end;
+	int64_t max_duration_usec;
+	int64_t playhead;
+	int32_t buffer_active;
+	int32_t follow_live;
+	int32_t playing;
+	int32_t preview_pending;
+	int32_t export_state;
+	int32_t export_error;
+	int32_t selection_count;
+	int32_t can_play;
+	int32_t can_seek_keyframe;
+	int32_t can_export_separate;
+	int32_t can_export_merge;
+	int32_t can_export_all;
+	int32_t can_clear;
+} replay_core_dock_state;
+
+typedef struct replay_core_dock_effects {
+	int32_t changed;
+	int32_t range_changed;
+	int32_t playhead_changed;
+	int32_t max_duration_changed;
+	int32_t reset_zoom;
+	int32_t clear_preview;
+	int32_t stop_player;
+	int32_t play_request;
+	int32_t frame_due;
+	int32_t status_cleared;
+	int32_t status_changed;
+	int32_t preview_request;
+	int32_t playback_interval_ms;
+	int64_t range_start;
+	int64_t range_end;
+	int64_t playhead_usec;
+	int64_t max_duration_usec;
+	int64_t play_start_usec;
+	int64_t preview_usec;
+	uint64_t preview_request_id;
+} replay_core_dock_effects;
+
+typedef struct replay_core_dock_row {
+	int64_t start_usec;
+	int64_t end_usec;
+	int64_t span_usec;
+	int32_t index;
+	int32_t reserved;
+} replay_core_dock_row;
+
+typedef struct replay_core_dock_range {
+	int64_t start_usec;
+	int64_t end_usec;
+} replay_core_dock_range;
 */
 import "C"
 
@@ -113,6 +170,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/DuLerWeil/obs-replay-pro/core/internal/dockmodel"
 	"github.com/DuLerWeil/obs-replay-pro/core/internal/exportplan"
 	"github.com/DuLerWeil/obs-replay-pro/core/internal/muxargs"
 	"github.com/DuLerWeil/obs-replay-pro/core/internal/timelinemodel"
@@ -543,6 +601,309 @@ func replay_core_timeline_leave(handle C.uintptr_t, out *C.replay_core_timeline_
 	}
 
 	writeTimelineEffects(out, model.Leave())
+}
+
+/* ------------------------------------------------------------ dock bridge */
+
+// dockModel resolves the cgo handle the Qt dock keeps for its panel state.
+func dockModel(handle C.uintptr_t) *dockmodel.Model {
+	if handle == 0 {
+		return nil
+	}
+
+	model, _ := cgo.Handle(uintptr(handle)).Value().(*dockmodel.Model)
+	return model
+}
+
+func writeDockEffects(out *C.replay_core_dock_effects, effects dockmodel.Effects) {
+	if out == nil {
+		return
+	}
+
+	out.changed = boolToInt32(effects.Changed)
+	out.range_changed = boolToInt32(effects.RangeChanged)
+	out.playhead_changed = boolToInt32(effects.PlayheadChanged)
+	out.max_duration_changed = boolToInt32(effects.MaxDurationChanged)
+	out.reset_zoom = boolToInt32(effects.ResetZoom)
+	out.clear_preview = boolToInt32(effects.ClearPreview)
+	out.stop_player = boolToInt32(effects.StopPlayer)
+	out.play_request = boolToInt32(effects.PlayRequest)
+	out.frame_due = boolToInt32(effects.FrameDue)
+	out.status_cleared = boolToInt32(effects.StatusCleared)
+	out.status_changed = boolToInt32(effects.StatusChanged)
+	out.preview_request = boolToInt32(effects.PreviewRequest)
+	out.playback_interval_ms = C.int32_t(effects.IntervalMs)
+	out.range_start = C.int64_t(effects.RangeStart)
+	out.range_end = C.int64_t(effects.RangeEnd)
+	out.playhead_usec = C.int64_t(effects.Playhead)
+	out.max_duration_usec = C.int64_t(effects.MaxDuration)
+	out.play_start_usec = C.int64_t(effects.PlayStartUsec)
+	out.preview_usec = C.int64_t(effects.PreviewUsec)
+	out.preview_request_id = C.uint64_t(effects.PreviewRequestID)
+}
+
+//export replay_core_dock_create
+func replay_core_dock_create(timeline C.uintptr_t) C.uintptr_t {
+	var source dockmodel.SelectionSource
+	if model := timelineModel(timeline); model != nil {
+		source = model
+	}
+
+	return C.uintptr_t(cgo.NewHandle(dockmodel.New(source)))
+}
+
+//export replay_core_dock_destroy
+func replay_core_dock_destroy(handle C.uintptr_t) {
+	if handle == 0 {
+		return
+	}
+
+	cgo.Handle(uintptr(handle)).Delete()
+}
+
+//export replay_core_dock_snapshot
+func replay_core_dock_snapshot(handle C.uintptr_t, out *C.replay_core_dock_state) {
+	if out == nil {
+		return
+	}
+
+	model := dockModel(handle)
+	if model == nil {
+		*out = C.replay_core_dock_state{}
+		return
+	}
+
+	snapshot := model.Snapshot()
+	out.buffer_start = C.int64_t(snapshot.BufferStart)
+	out.buffer_end = C.int64_t(snapshot.BufferEnd)
+	out.max_duration_usec = C.int64_t(snapshot.MaxDuration)
+	out.playhead = C.int64_t(snapshot.Playhead)
+	out.buffer_active = boolToInt32(snapshot.BufferActive)
+	out.follow_live = boolToInt32(snapshot.FollowLive)
+	out.playing = boolToInt32(snapshot.Playing)
+	out.preview_pending = boolToInt32(snapshot.PreviewPending)
+	out.export_state = C.int32_t(snapshot.ExportState)
+	out.export_error = C.int32_t(snapshot.ExportError)
+	out.selection_count = C.int32_t(snapshot.SelectionCount)
+	out.can_play = boolToInt32(snapshot.CanPlay)
+	out.can_seek_keyframe = boolToInt32(snapshot.CanSeekKeyframe)
+	out.can_export_separate = boolToInt32(snapshot.CanExportSeparate)
+	out.can_export_merge = boolToInt32(snapshot.CanExportMerge)
+	out.can_export_all = boolToInt32(snapshot.CanExportAll)
+	out.can_clear = boolToInt32(snapshot.CanClear)
+}
+
+//export replay_core_dock_set_max_time
+func replay_core_dock_set_max_time(handle C.uintptr_t, usec C.int64_t, out *C.replay_core_dock_effects) {
+	model := dockModel(handle)
+	if model == nil {
+		writeDockEffects(out, dockmodel.NewEffects())
+		return
+	}
+
+	writeDockEffects(out, model.SetMaxTime(int64(usec)))
+}
+
+//export replay_core_dock_sync_buffer
+func replay_core_dock_sync_buffer(handle C.uintptr_t, active C.int32_t, startUsec C.int64_t, endUsec C.int64_t,
+	maxTimeUsec C.int64_t, out *C.replay_core_dock_effects) {
+	model := dockModel(handle)
+	if model == nil {
+		writeDockEffects(out, dockmodel.NewEffects())
+		return
+	}
+
+	effects := model.SyncBuffer(active != 0, int64(startUsec), int64(endUsec), int64(maxTimeUsec))
+	writeDockEffects(out, effects)
+}
+
+//export replay_core_dock_seek
+func replay_core_dock_seek(handle C.uintptr_t, usec C.int64_t, nowMs C.int64_t,
+	out *C.replay_core_dock_effects) {
+	model := dockModel(handle)
+	if model == nil {
+		writeDockEffects(out, dockmodel.NewEffects())
+		return
+	}
+
+	writeDockEffects(out, model.SeekTo(int64(usec), int64(nowMs)))
+}
+
+//export replay_core_dock_scrub
+func replay_core_dock_scrub(handle C.uintptr_t, usec C.int64_t, nowMs C.int64_t,
+	out *C.replay_core_dock_effects) {
+	model := dockModel(handle)
+	if model == nil {
+		writeDockEffects(out, dockmodel.NewEffects())
+		return
+	}
+
+	writeDockEffects(out, model.Scrub(int64(usec), int64(nowMs)))
+}
+
+//export replay_core_dock_go_live
+func replay_core_dock_go_live(handle C.uintptr_t, nowMs C.int64_t, out *C.replay_core_dock_effects) {
+	model := dockModel(handle)
+	if model == nil {
+		writeDockEffects(out, dockmodel.NewEffects())
+		return
+	}
+
+	writeDockEffects(out, model.GoLive(int64(nowMs)))
+}
+
+//export replay_core_dock_tick_preview
+func replay_core_dock_tick_preview(handle C.uintptr_t, nowMs C.int64_t, visible C.int32_t,
+	out *C.replay_core_dock_effects) {
+	model := dockModel(handle)
+	if model == nil {
+		writeDockEffects(out, dockmodel.NewEffects())
+		return
+	}
+
+	writeDockEffects(out, model.TickPreview(int64(nowMs), visible != 0))
+}
+
+//export replay_core_dock_set_preview_pending
+func replay_core_dock_set_preview_pending(handle C.uintptr_t, pending C.int32_t) {
+	if model := dockModel(handle); model != nil {
+		model.SetPreviewPending(pending != 0)
+	}
+}
+
+//export replay_core_dock_toggle_playback
+func replay_core_dock_toggle_playback(handle C.uintptr_t, nowMs C.int64_t,
+	out *C.replay_core_dock_effects) {
+	model := dockModel(handle)
+	if model == nil {
+		writeDockEffects(out, dockmodel.NewEffects())
+		return
+	}
+
+	writeDockEffects(out, model.TogglePlayback(int64(nowMs)))
+}
+
+//export replay_core_dock_playback_started
+func replay_core_dock_playback_started(handle C.uintptr_t, accepted C.int32_t, nowNs C.int64_t,
+	out *C.replay_core_dock_effects) {
+	model := dockModel(handle)
+	if model == nil {
+		writeDockEffects(out, dockmodel.NewEffects())
+		return
+	}
+
+	writeDockEffects(out, model.PlaybackStarted(accepted != 0, int64(nowNs)))
+}
+
+//export replay_core_dock_stop_playback
+func replay_core_dock_stop_playback(handle C.uintptr_t, out *C.replay_core_dock_effects) {
+	model := dockModel(handle)
+	if model == nil {
+		writeDockEffects(out, dockmodel.NewEffects())
+		return
+	}
+
+	writeDockEffects(out, model.StopPlayback())
+}
+
+//export replay_core_dock_playback_target
+func replay_core_dock_playback_target(handle C.uintptr_t, nowNs C.int64_t) C.int64_t {
+	model := dockModel(handle)
+	if model == nil {
+		return 0
+	}
+
+	return C.int64_t(model.PlaybackTarget(int64(nowNs)))
+}
+
+//export replay_core_dock_playback_frame
+func replay_core_dock_playback_frame(handle C.uintptr_t, nowMs C.int64_t, status C.int32_t, dtsUsec C.int64_t,
+	targetUsec C.int64_t, width C.int64_t, height C.int64_t, size C.int64_t,
+	out *C.replay_core_dock_effects) {
+	model := dockModel(handle)
+	if model == nil {
+		writeDockEffects(out, dockmodel.NewEffects())
+		return
+	}
+
+	effects := model.PlaybackFrame(int64(nowMs), int32(status), int64(dtsUsec), int64(targetUsec),
+		int64(width), int64(height), int64(size))
+	writeDockEffects(out, effects)
+}
+
+//export replay_core_dock_playback_advanced
+func replay_core_dock_playback_advanced(handle C.uintptr_t, dtsUsec C.int64_t,
+	out *C.replay_core_dock_effects) {
+	model := dockModel(handle)
+	if model == nil {
+		writeDockEffects(out, dockmodel.NewEffects())
+		return
+	}
+
+	writeDockEffects(out, model.PlaybackAdvanced(int64(dtsUsec)))
+}
+
+//export replay_core_dock_apply_export_status
+func replay_core_dock_apply_export_status(handle C.uintptr_t, state C.int32_t, exportError C.int32_t,
+	out *C.replay_core_dock_effects) {
+	model := dockModel(handle)
+	if model == nil {
+		writeDockEffects(out, dockmodel.NewEffects())
+		return
+	}
+
+	writeDockEffects(out, model.ApplyExportStatus(int32(state), int32(exportError)))
+}
+
+//export replay_core_dock_rows
+func replay_core_dock_rows(handle C.uintptr_t, out *C.replay_core_dock_row, capacity C.int32_t) C.int32_t {
+	model := dockModel(handle)
+	if model == nil {
+		return 0
+	}
+
+	rows := model.Rows()
+	if out != nil && capacity > 0 {
+		count := len(rows)
+		if int(capacity) < count {
+			count = int(capacity)
+		}
+
+		target := unsafe.Slice(out, count)
+		for i := 0; i < count; i++ {
+			target[i].start_usec = C.int64_t(rows[i].StartUsec)
+			target[i].end_usec = C.int64_t(rows[i].EndUsec)
+			target[i].span_usec = C.int64_t(rows[i].SpanUsec)
+			target[i].index = C.int32_t(rows[i].Index)
+		}
+	}
+
+	return C.int32_t(len(rows))
+}
+
+//export replay_core_dock_export_ranges
+func replay_core_dock_export_ranges(handle C.uintptr_t, all C.int32_t, out *C.replay_core_dock_range,
+	capacity C.int32_t) C.int32_t {
+	model := dockModel(handle)
+	if model == nil {
+		return 0
+	}
+
+	ranges := model.ExportRanges(all != 0)
+	if out != nil && capacity > 0 {
+		count := len(ranges)
+		if int(capacity) < count {
+			count = int(capacity)
+		}
+
+		target := unsafe.Slice(out, count)
+		for i := 0; i < count; i++ {
+			target[i].start_usec = C.int64_t(ranges[i].StartUsec)
+			target[i].end_usec = C.int64_t(ranges[i].EndUsec)
+		}
+	}
+
+	return C.int32_t(len(ranges))
 }
 
 func main() {}

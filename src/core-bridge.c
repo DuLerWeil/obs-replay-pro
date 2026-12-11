@@ -43,6 +43,31 @@ typedef void(__cdecl *core_timeline_event_fn)(uintptr_t handle, const struct rep
 typedef void(__cdecl *core_timeline_wheel_fn)(uintptr_t handle, int32_t delta, int32_t x, int32_t width,
 					      struct replay_core_timeline_effects *out);
 
+typedef uintptr_t(__cdecl *core_dock_create_fn)(uintptr_t timeline);
+typedef void(__cdecl *core_dock_destroy_fn)(uintptr_t handle);
+typedef void(__cdecl *core_dock_state_fn)(uintptr_t handle, struct replay_core_dock_state *out);
+typedef void(__cdecl *core_dock_time_fn)(uintptr_t handle, int64_t usec, struct replay_core_dock_effects *out);
+typedef void(__cdecl *core_dock_effects_fn)(uintptr_t handle, struct replay_core_dock_effects *out);
+typedef void(__cdecl *core_dock_sync_fn)(uintptr_t handle, int32_t active, int64_t start_usec, int64_t end_usec,
+					 int64_t max_time_usec, struct replay_core_dock_effects *out);
+typedef void(__cdecl *core_dock_time_pair_fn)(uintptr_t handle, int64_t usec, int64_t now_ms,
+					      struct replay_core_dock_effects *out);
+typedef void(__cdecl *core_dock_now_fn)(uintptr_t handle, int64_t now_ms, struct replay_core_dock_effects *out);
+typedef void(__cdecl *core_dock_tick_fn)(uintptr_t handle, int64_t now_ms, int32_t visible,
+					 struct replay_core_dock_effects *out);
+typedef void(__cdecl *core_dock_pending_fn)(uintptr_t handle, int32_t pending);
+typedef void(__cdecl *core_dock_started_fn)(uintptr_t handle, int32_t accepted, int64_t now_ns,
+					    struct replay_core_dock_effects *out);
+typedef int64_t(__cdecl *core_dock_target_fn)(uintptr_t handle, int64_t now_ns);
+typedef void(__cdecl *core_dock_frame_fn)(uintptr_t handle, int64_t now_ms, int32_t status, int64_t dts_usec,
+					  int64_t target_usec, int64_t width, int64_t height, int64_t size,
+					  struct replay_core_dock_effects *out);
+typedef void(__cdecl *core_dock_status_fn)(uintptr_t handle, int32_t state, int32_t error,
+					   struct replay_core_dock_effects *out);
+typedef int32_t(__cdecl *core_dock_rows_fn)(uintptr_t handle, struct replay_core_dock_row *out, int32_t capacity);
+typedef int32_t(__cdecl *core_dock_ranges_fn)(uintptr_t handle, int32_t all, struct replay_core_dock_range *out,
+					      int32_t capacity);
+
 static INIT_ONCE core_once = INIT_ONCE_STATIC_INIT;
 static HMODULE core_module;
 static core_version_fn core_version;
@@ -68,6 +93,26 @@ static core_timeline_event_fn core_timeline_mouse_release;
 static core_timeline_event_fn core_timeline_mouse_double_click;
 static core_timeline_wheel_fn core_timeline_wheel;
 static core_timeline_effects_fn core_timeline_leave;
+
+static core_dock_create_fn core_dock_create;
+static core_dock_destroy_fn core_dock_destroy;
+static core_dock_state_fn core_dock_state;
+static core_dock_time_fn core_dock_set_max_time;
+static core_dock_sync_fn core_dock_sync_buffer;
+static core_dock_time_pair_fn core_dock_seek;
+static core_dock_time_pair_fn core_dock_scrub;
+static core_dock_now_fn core_dock_go_live;
+static core_dock_tick_fn core_dock_tick_preview;
+static core_dock_pending_fn core_dock_set_preview_pending;
+static core_dock_now_fn core_dock_toggle_playback;
+static core_dock_started_fn core_dock_playback_started;
+static core_dock_effects_fn core_dock_stop_playback;
+static core_dock_target_fn core_dock_playback_target;
+static core_dock_frame_fn core_dock_playback_frame;
+static core_dock_time_fn core_dock_playback_advanced;
+static core_dock_status_fn core_dock_apply_export_status;
+static core_dock_rows_fn core_dock_rows;
+static core_dock_ranges_fn core_dock_export_ranges;
 
 static BOOL CALLBACK load_core(PINIT_ONCE once, PVOID parameter, PVOID *context)
 {
@@ -148,13 +193,44 @@ static BOOL CALLBACK load_core(PINIT_ONCE once, PVOID parameter, PVOID *context)
 	core_timeline_wheel = (core_timeline_wheel_fn)GetProcAddress(core_module, "replay_core_timeline_wheel");
 	core_timeline_leave = (core_timeline_effects_fn)GetProcAddress(core_module, "replay_core_timeline_leave");
 
+	core_dock_create = (core_dock_create_fn)GetProcAddress(core_module, "replay_core_dock_create");
+	core_dock_destroy = (core_dock_destroy_fn)GetProcAddress(core_module, "replay_core_dock_destroy");
+	core_dock_state = (core_dock_state_fn)GetProcAddress(core_module, "replay_core_dock_snapshot");
+	core_dock_set_max_time = (core_dock_time_fn)GetProcAddress(core_module, "replay_core_dock_set_max_time");
+	core_dock_sync_buffer = (core_dock_sync_fn)GetProcAddress(core_module, "replay_core_dock_sync_buffer");
+	core_dock_seek = (core_dock_time_pair_fn)GetProcAddress(core_module, "replay_core_dock_seek");
+	core_dock_scrub = (core_dock_time_pair_fn)GetProcAddress(core_module, "replay_core_dock_scrub");
+	core_dock_go_live = (core_dock_now_fn)GetProcAddress(core_module, "replay_core_dock_go_live");
+	core_dock_tick_preview = (core_dock_tick_fn)GetProcAddress(core_module, "replay_core_dock_tick_preview");
+	core_dock_set_preview_pending =
+		(core_dock_pending_fn)GetProcAddress(core_module, "replay_core_dock_set_preview_pending");
+	core_dock_toggle_playback = (core_dock_now_fn)GetProcAddress(core_module, "replay_core_dock_toggle_playback");
+	core_dock_playback_started =
+		(core_dock_started_fn)GetProcAddress(core_module, "replay_core_dock_playback_started");
+	core_dock_stop_playback =
+		(core_dock_effects_fn)GetProcAddress(core_module, "replay_core_dock_stop_playback");
+	core_dock_playback_target =
+		(core_dock_target_fn)GetProcAddress(core_module, "replay_core_dock_playback_target");
+	core_dock_playback_frame = (core_dock_frame_fn)GetProcAddress(core_module, "replay_core_dock_playback_frame");
+	core_dock_playback_advanced =
+		(core_dock_time_fn)GetProcAddress(core_module, "replay_core_dock_playback_advanced");
+	core_dock_apply_export_status =
+		(core_dock_status_fn)GetProcAddress(core_module, "replay_core_dock_apply_export_status");
+	core_dock_rows = (core_dock_rows_fn)GetProcAddress(core_module, "replay_core_dock_rows");
+	core_dock_export_ranges = (core_dock_ranges_fn)GetProcAddress(core_module, "replay_core_dock_export_ranges");
+
 	if (!core_version || !core_mux_args || !core_plan_packets || !core_free_args || !core_timeline_create ||
 	    !core_timeline_destroy || !core_timeline_state || !core_timeline_selections || !core_timeline_set_range ||
 	    !core_timeline_set_playhead || !core_timeline_set_max_duration || !core_timeline_reset_zoom ||
 	    !core_timeline_set_selections || !core_timeline_remove_selection || !core_timeline_clear_selections ||
 	    !core_timeline_set_highlighted || !core_timeline_move_selection_endpoint || !core_timeline_mouse_press ||
 	    !core_timeline_mouse_move || !core_timeline_mouse_release || !core_timeline_mouse_double_click ||
-	    !core_timeline_wheel || !core_timeline_leave) {
+	    !core_timeline_wheel || !core_timeline_leave || !core_dock_create || !core_dock_destroy ||
+	    !core_dock_state || !core_dock_set_max_time || !core_dock_sync_buffer || !core_dock_seek ||
+	    !core_dock_scrub || !core_dock_go_live || !core_dock_tick_preview || !core_dock_set_preview_pending ||
+	    !core_dock_toggle_playback || !core_dock_playback_started || !core_dock_stop_playback ||
+	    !core_dock_playback_target || !core_dock_playback_frame || !core_dock_playback_advanced ||
+	    !core_dock_apply_export_status || !core_dock_rows || !core_dock_export_ranges) {
 		FreeLibrary(core_module);
 		core_module = NULL;
 		core_version = NULL;
@@ -180,6 +256,25 @@ static BOOL CALLBACK load_core(PINIT_ONCE once, PVOID parameter, PVOID *context)
 		core_timeline_mouse_double_click = NULL;
 		core_timeline_wheel = NULL;
 		core_timeline_leave = NULL;
+		core_dock_create = NULL;
+		core_dock_destroy = NULL;
+		core_dock_state = NULL;
+		core_dock_set_max_time = NULL;
+		core_dock_sync_buffer = NULL;
+		core_dock_seek = NULL;
+		core_dock_scrub = NULL;
+		core_dock_go_live = NULL;
+		core_dock_tick_preview = NULL;
+		core_dock_set_preview_pending = NULL;
+		core_dock_toggle_playback = NULL;
+		core_dock_playback_started = NULL;
+		core_dock_stop_playback = NULL;
+		core_dock_playback_target = NULL;
+		core_dock_playback_frame = NULL;
+		core_dock_playback_advanced = NULL;
+		core_dock_apply_export_status = NULL;
+		core_dock_rows = NULL;
+		core_dock_export_ranges = NULL;
 	}
 
 	return TRUE;
@@ -413,6 +508,179 @@ void replay_core_timeline_leave(void *timeline, struct replay_core_timeline_effe
 	}
 }
 
+/* -------------------------------------------------------------------- dock */
+
+static void clear_dock_effects(struct replay_core_dock_effects *out)
+{
+	if (out) {
+		memset(out, 0, sizeof(*out));
+	}
+}
+
+void *replay_core_dock_create(void *timeline)
+{
+	if (!timeline || !replay_core_available()) {
+		return NULL;
+	}
+
+	return (void *)core_dock_create((uintptr_t)timeline);
+}
+
+void replay_core_dock_destroy(void *dock)
+{
+	if (dock && replay_core_available()) {
+		core_dock_destroy((uintptr_t)dock);
+	}
+}
+
+void replay_core_dock_snapshot(const void *dock, struct replay_core_dock_state *out)
+{
+	if (out) {
+		memset(out, 0, sizeof(*out));
+	}
+	if (dock && out && replay_core_available()) {
+		core_dock_state((uintptr_t)dock, out);
+	}
+}
+
+void replay_core_dock_set_max_time(void *dock, int64_t usec, struct replay_core_dock_effects *out)
+{
+	clear_dock_effects(out);
+	if (dock && replay_core_available()) {
+		core_dock_set_max_time((uintptr_t)dock, usec, out);
+	}
+}
+
+void replay_core_dock_sync_buffer(void *dock, int32_t active, int64_t start_usec, int64_t end_usec,
+				  int64_t max_time_usec, struct replay_core_dock_effects *out)
+{
+	clear_dock_effects(out);
+	if (dock && replay_core_available()) {
+		core_dock_sync_buffer((uintptr_t)dock, active, start_usec, end_usec, max_time_usec, out);
+	}
+}
+
+void replay_core_dock_seek(void *dock, int64_t usec, int64_t now_ms, struct replay_core_dock_effects *out)
+{
+	clear_dock_effects(out);
+	if (dock && replay_core_available()) {
+		core_dock_seek((uintptr_t)dock, usec, now_ms, out);
+	}
+}
+
+void replay_core_dock_scrub(void *dock, int64_t usec, int64_t now_ms, struct replay_core_dock_effects *out)
+{
+	clear_dock_effects(out);
+	if (dock && replay_core_available()) {
+		core_dock_scrub((uintptr_t)dock, usec, now_ms, out);
+	}
+}
+
+void replay_core_dock_go_live(void *dock, int64_t now_ms, struct replay_core_dock_effects *out)
+{
+	clear_dock_effects(out);
+	if (dock && replay_core_available()) {
+		core_dock_go_live((uintptr_t)dock, now_ms, out);
+	}
+}
+
+void replay_core_dock_tick_preview(void *dock, int64_t now_ms, int32_t visible,
+				   struct replay_core_dock_effects *out)
+{
+	clear_dock_effects(out);
+	if (dock && replay_core_available()) {
+		core_dock_tick_preview((uintptr_t)dock, now_ms, visible, out);
+	}
+}
+
+void replay_core_dock_set_preview_pending(void *dock, int32_t pending)
+{
+	if (dock && replay_core_available()) {
+		core_dock_set_preview_pending((uintptr_t)dock, pending);
+	}
+}
+
+void replay_core_dock_toggle_playback(void *dock, int64_t now_ms, struct replay_core_dock_effects *out)
+{
+	clear_dock_effects(out);
+	if (dock && replay_core_available()) {
+		core_dock_toggle_playback((uintptr_t)dock, now_ms, out);
+	}
+}
+
+void replay_core_dock_playback_started(void *dock, int32_t accepted, int64_t now_ns,
+				       struct replay_core_dock_effects *out)
+{
+	clear_dock_effects(out);
+	if (dock && replay_core_available()) {
+		core_dock_playback_started((uintptr_t)dock, accepted, now_ns, out);
+	}
+}
+
+void replay_core_dock_stop_playback(void *dock, struct replay_core_dock_effects *out)
+{
+	clear_dock_effects(out);
+	if (dock && replay_core_available()) {
+		core_dock_stop_playback((uintptr_t)dock, out);
+	}
+}
+
+int64_t replay_core_dock_playback_target(const void *dock, int64_t now_ns)
+{
+	if (dock && replay_core_available()) {
+		return core_dock_playback_target((uintptr_t)dock, now_ns);
+	}
+
+	return 0;
+}
+
+void replay_core_dock_playback_frame(void *dock, int64_t now_ms, int32_t status, int64_t dts_usec,
+				     int64_t target_usec, int64_t width, int64_t height, int64_t size,
+				     struct replay_core_dock_effects *out)
+{
+	clear_dock_effects(out);
+	if (dock && replay_core_available()) {
+		core_dock_playback_frame((uintptr_t)dock, now_ms, status, dts_usec, target_usec, width, height,
+					 size, out);
+	}
+}
+
+void replay_core_dock_playback_advanced(void *dock, int64_t dts_usec, struct replay_core_dock_effects *out)
+{
+	clear_dock_effects(out);
+	if (dock && replay_core_available()) {
+		core_dock_playback_advanced((uintptr_t)dock, dts_usec, out);
+	}
+}
+
+void replay_core_dock_apply_export_status(void *dock, int32_t state, int32_t error,
+					  struct replay_core_dock_effects *out)
+{
+	clear_dock_effects(out);
+	if (dock && replay_core_available()) {
+		core_dock_apply_export_status((uintptr_t)dock, state, error, out);
+	}
+}
+
+int32_t replay_core_dock_rows(const void *dock, struct replay_core_dock_row *out, int32_t capacity)
+{
+	if (dock && replay_core_available()) {
+		return core_dock_rows((uintptr_t)dock, out, capacity);
+	}
+
+	return 0;
+}
+
+int32_t replay_core_dock_export_ranges(const void *dock, int32_t all, struct replay_core_dock_range *out,
+				       int32_t capacity)
+{
+	if (dock && replay_core_available()) {
+		return core_dock_export_ranges((uintptr_t)dock, all, out, capacity);
+	}
+
+	return 0;
+}
+
 #else
 
 bool replay_core_available(void)
@@ -598,6 +866,161 @@ void replay_core_timeline_leave(void *timeline, struct replay_core_timeline_effe
 {
 	(void)timeline;
 	(void)out;
+}
+
+/* -------------------------------------------------------------------- dock */
+
+void *replay_core_dock_create(void *timeline)
+{
+	(void)timeline;
+	return NULL;
+}
+
+void replay_core_dock_destroy(void *dock)
+{
+	(void)dock;
+}
+
+void replay_core_dock_snapshot(const void *dock, struct replay_core_dock_state *out)
+{
+	(void)dock;
+	if (out) {
+		memset(out, 0, sizeof(*out));
+	}
+}
+
+void replay_core_dock_set_max_time(void *dock, int64_t usec, struct replay_core_dock_effects *out)
+{
+	(void)dock;
+	(void)usec;
+	(void)out;
+}
+
+void replay_core_dock_sync_buffer(void *dock, int32_t active, int64_t start_usec, int64_t end_usec,
+				  int64_t max_time_usec, struct replay_core_dock_effects *out)
+{
+	(void)dock;
+	(void)active;
+	(void)start_usec;
+	(void)end_usec;
+	(void)max_time_usec;
+	(void)out;
+}
+
+void replay_core_dock_seek(void *dock, int64_t usec, int64_t now_ms, struct replay_core_dock_effects *out)
+{
+	(void)dock;
+	(void)usec;
+	(void)now_ms;
+	(void)out;
+}
+
+void replay_core_dock_scrub(void *dock, int64_t usec, int64_t now_ms, struct replay_core_dock_effects *out)
+{
+	(void)dock;
+	(void)usec;
+	(void)now_ms;
+	(void)out;
+}
+
+void replay_core_dock_go_live(void *dock, int64_t now_ms, struct replay_core_dock_effects *out)
+{
+	(void)dock;
+	(void)now_ms;
+	(void)out;
+}
+
+void replay_core_dock_tick_preview(void *dock, int64_t now_ms, int32_t visible,
+				   struct replay_core_dock_effects *out)
+{
+	(void)dock;
+	(void)now_ms;
+	(void)visible;
+	(void)out;
+}
+
+void replay_core_dock_set_preview_pending(void *dock, int32_t pending)
+{
+	(void)dock;
+	(void)pending;
+}
+
+void replay_core_dock_toggle_playback(void *dock, int64_t now_ms, struct replay_core_dock_effects *out)
+{
+	(void)dock;
+	(void)now_ms;
+	(void)out;
+}
+
+void replay_core_dock_playback_started(void *dock, int32_t accepted, int64_t now_ns,
+				       struct replay_core_dock_effects *out)
+{
+	(void)dock;
+	(void)accepted;
+	(void)now_ns;
+	(void)out;
+}
+
+void replay_core_dock_stop_playback(void *dock, struct replay_core_dock_effects *out)
+{
+	(void)dock;
+	(void)out;
+}
+
+int64_t replay_core_dock_playback_target(const void *dock, int64_t now_ns)
+{
+	(void)dock;
+	(void)now_ns;
+	return 0;
+}
+
+void replay_core_dock_playback_frame(void *dock, int64_t now_ms, int32_t status, int64_t dts_usec,
+				     int64_t target_usec, int64_t width, int64_t height, int64_t size,
+				     struct replay_core_dock_effects *out)
+{
+	(void)dock;
+	(void)now_ms;
+	(void)status;
+	(void)dts_usec;
+	(void)target_usec;
+	(void)width;
+	(void)height;
+	(void)size;
+	(void)out;
+}
+
+void replay_core_dock_playback_advanced(void *dock, int64_t dts_usec, struct replay_core_dock_effects *out)
+{
+	(void)dock;
+	(void)dts_usec;
+	(void)out;
+}
+
+void replay_core_dock_apply_export_status(void *dock, int32_t state, int32_t error,
+					  struct replay_core_dock_effects *out)
+{
+	(void)dock;
+	(void)state;
+	(void)error;
+	(void)out;
+}
+
+int32_t replay_core_dock_rows(const void *dock, struct replay_core_dock_row *out, int32_t capacity)
+{
+	(void)dock;
+	(void)out;
+	(void)capacity;
+	return 0;
+}
+
+int32_t replay_core_dock_export_ranges(const void *dock, int32_t all, struct replay_core_dock_range *out,
+				       int32_t capacity)
+{
+	(void)dock;
+	(void)all;
+	(void)out;
+	(void)capacity;
+	return 0;
 }
 
 #endif
