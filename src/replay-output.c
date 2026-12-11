@@ -1479,7 +1479,7 @@ static bool replay_prepare_packets_from_core(struct ffmpeg_muxer *stream, replay
 		metas[i].pts = pkt->pts;
 		metas[i].timebase_den = pkt->timebase_den;
 		metas[i].packet_type = (int32_t)pkt->type;
-		metas[i].track_idx = pkt->track_idx;
+		metas[i].track_idx = (uint32_t)pkt->track_idx;
 	}
 
 	size_t planned = 0;
