@@ -19,6 +19,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <obs-module.h>
 #include <plugin-support.h>
 
+#include "core-bridge.h"
 #include "replay-output.h"
 
 #ifdef OBS_REPLAY_PRO_UI
@@ -37,6 +38,11 @@ bool obs_module_load(void)
 #endif
 
 	obs_log(LOG_INFO, "OBS Replay Pro loaded successfully (version %s)", PLUGIN_VERSION);
+	if (replay_core_available()) {
+		obs_log(LOG_INFO, "Replay core %s loaded", replay_core_version());
+	} else {
+		obs_log(LOG_WARNING, "Replay core not found, using the built-in fallback");
+	}
 	return true;
 }
 

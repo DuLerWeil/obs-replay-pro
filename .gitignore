@@ -8,6 +8,7 @@
 !/data
 !/res
 !/src
+!/core
 !.clang-format
 !.gersemirc
 !.gitignore

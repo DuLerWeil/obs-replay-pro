@@ -1,0 +1,139 @@
+#include "core-bridge.h"
+
+/* The core is a Go shared library loaded on demand so a build without it (or a
+ * broken installation) still leaves the plugin working through the built-in
+ * argument assembly. Only Windows is wired up for now; the other platforms
+ * report "unavailable" and take the fallback path. */
+#ifdef _WIN32
+
+#include <string.h>
+#include <windows.h>
+#include <wchar.h>
+
+static const wchar_t core_dll_name[] = L"obs-replay-core.dll";
+/* Only used to resolve the address of the module this code lives in. */
+static const char core_marker;
+
+typedef const char *(__cdecl *core_version_fn)(void);
+typedef const char *(__cdecl *core_mux_args_fn)(const struct replay_core_mux_request *request, size_t *len);
+typedef void(__cdecl *core_free_fn)(const char *args);
+
+static INIT_ONCE core_once = INIT_ONCE_STATIC_INIT;
+static HMODULE core_module;
+static core_version_fn core_version;
+static core_mux_args_fn core_mux_args;
+static core_free_fn core_free_args;
+
+static BOOL CALLBACK load_core(PINIT_ONCE once, PVOID parameter, PVOID *context)
+{
+	(void)once;
+	(void)parameter;
+	(void)context;
+
+	wchar_t path[MAX_PATH];
+	HMODULE self = NULL;
+	DWORD len;
+	wchar_t *filename;
+
+	/* Resolve our own location first: the core sits next to the plugin in
+	 * bin/64bit, and the plugin directory is not on the default DLL search
+	 * path when OBS loads it by absolute path. */
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				(LPCWSTR)(const void *)&core_marker, &self)) {
+		return TRUE;
+	}
+
+	len = GetModuleFileNameW(self, path, MAX_PATH);
+	if (len == 0 || len >= MAX_PATH - 16) {
+		return TRUE;
+	}
+
+	filename = wcsrchr(path, L'\\');
+	if (!filename) {
+		return TRUE;
+	}
+
+	if (sizeof(core_dll_name) / sizeof(core_dll_name[0]) > MAX_PATH - (size_t)(filename + 1 - path)) {
+		return TRUE;
+	}
+	memcpy(filename + 1, core_dll_name, sizeof(core_dll_name));
+
+	core_module = LoadLibraryW(path);
+	if (!core_module) {
+		return TRUE;
+	}
+
+	core_version = (core_version_fn)GetProcAddress(core_module, "replay_core_version");
+	core_mux_args = (core_mux_args_fn)GetProcAddress(core_module, "replay_core_build_mux_args");
+	core_free_args = (core_free_fn)GetProcAddress(core_module, "replay_core_free_args");
+
+	if (!core_version || !core_mux_args || !core_free_args) {
+		FreeLibrary(core_module);
+		core_module = NULL;
+		core_version = NULL;
+		core_mux_args = NULL;
+		core_free_args = NULL;
+	}
+
+	return TRUE;
+}
+
+bool replay_core_available(void)
+{
+	InitOnceExecuteOnce(&core_once, load_core, NULL, NULL);
+	return core_mux_args != NULL;
+}
+
+const char *replay_core_version(void)
+{
+	if (!replay_core_available() || !core_version) {
+		return "";
+	}
+	return core_version();
+}
+
+const char *replay_core_build_mux_args(const struct replay_core_mux_request *request, size_t *len)
+{
+	if (len) {
+		*len = 0;
+	}
+	if (!request || !len || !replay_core_available()) {
+		return NULL;
+	}
+	return core_mux_args(request, len);
+}
+
+void replay_core_free_args(const char *args)
+{
+	if (args && replay_core_available() && core_free_args) {
+		core_free_args(args);
+	}
+}
+
+#else
+
+bool replay_core_available(void)
+{
+	return false;
+}
+
+const char *replay_core_version(void)
+{
+	return "";
+}
+
+const char *replay_core_build_mux_args(const struct replay_core_mux_request *request, size_t *len)
+{
+	(void)request;
+	if (len) {
+		*len = 0;
+	}
+	return NULL;
+}
+
+void replay_core_free_args(const char *args)
+{
+	(void)args;
+}
+
+#endif

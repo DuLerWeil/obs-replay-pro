@@ -15,6 +15,7 @@
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
 ******************************************************************************/
 #include "ffmpeg-mux.h"
+#include "core-bridge.h"
 #include "replay-output.h"
 #include "replay-buffer.h"
 #include "replay-frame-decoder.h"
@@ -233,7 +234,8 @@ bool active(struct ffmpeg_muxer *stream)
 	return os_atomic_load_bool(&stream->active);
 }
 
-static void add_video_encoder_params(struct ffmpeg_muxer *stream, os_process_args_t *args, obs_encoder_t *vencoder)
+static void collect_video_params(struct ffmpeg_muxer *stream, obs_encoder_t *vencoder,
+				 struct replay_core_video_track *out)
 {
 	obs_data_t *settings = obs_encoder_get_settings(vencoder);
 	int bitrate = (int)obs_data_get_int(settings, "bitrate");
@@ -285,35 +287,35 @@ static void add_video_encoder_params(struct ffmpeg_muxer *stream, os_process_arg
 	const int max_luminance = (trc == AVCOL_TRC_SMPTE2084) ? (int)obs_get_video_hdr_nominal_peak_level()
 							       : ((trc == AVCOL_TRC_ARIB_STD_B67) ? 1000 : 0);
 
-	os_process_args_add_arg(args, obs_encoder_get_codec(vencoder));
-	os_process_args_add_argf(args, "%d", bitrate);
-	os_process_args_add_argf(args, "%d", obs_output_get_width(stream->output));
-	os_process_args_add_argf(args, "%d", obs_output_get_height(stream->output));
-	os_process_args_add_argf(args, "%d", (int)pri);
-	os_process_args_add_argf(args, "%d", (int)trc);
-	os_process_args_add_argf(args, "%d", (int)spc);
-	os_process_args_add_argf(args, "%d", (int)range);
-	os_process_args_add_argf(args, "%d", (int)chroma_location);
-	os_process_args_add_argf(args, "%d", max_luminance);
-	os_process_args_add_argf(args, "%d", (int)info->fps_num);
-	os_process_args_add_argf(args, "%d", (int)info->fps_den);
-	os_process_args_add_argf(args, "%d", codec_tag);
+	out->codec = obs_encoder_get_codec(vencoder);
+	out->bitrate = bitrate;
+	out->width = obs_output_get_width(stream->output);
+	out->height = obs_output_get_height(stream->output);
+	out->color_primaries = (int)pri;
+	out->color_trc = (int)trc;
+	out->colorspace = (int)spc;
+	out->color_range = (int)range;
+	out->chroma_location = (int)chroma_location;
+	out->max_luminance = max_luminance;
+	out->fps_num = (int)info->fps_num;
+	out->fps_den = (int)info->fps_den;
+	out->codec_tag = codec_tag;
 }
 
-static void add_audio_encoder_params(os_process_args_t *args, obs_encoder_t *aencoder)
+static void collect_audio_params(obs_encoder_t *aencoder, struct replay_core_audio_track *out)
 {
 	obs_data_t *settings = obs_encoder_get_settings(aencoder);
-	int bitrate = (int)obs_data_get_int(settings, "bitrate");
 	audio_t *audio = obs_get_audio();
 
-	obs_data_release(settings);
+	out->codec = obs_encoder_get_codec(aencoder);
+	out->name = obs_encoder_get_name(aencoder);
+	out->bitrate = (int)obs_data_get_int(settings, "bitrate");
+	out->sample_rate = (int)obs_encoder_get_sample_rate(aencoder);
+	out->frame_size = (int)obs_encoder_get_frame_size(aencoder);
+	out->priming_samples = (int)obs_encoder_get_priming_samples(aencoder);
+	out->channels = (int)audio_output_get_channels(audio);
 
-	os_process_args_add_arg(args, obs_encoder_get_name(aencoder));
-	os_process_args_add_argf(args, "%d", bitrate);
-	os_process_args_add_argf(args, "%d", (int)obs_encoder_get_sample_rate(aencoder));
-	os_process_args_add_argf(args, "%d", (int)obs_encoder_get_frame_size(aencoder));
-	os_process_args_add_argf(args, "%d", (int)obs_encoder_get_priming_samples(aencoder));
-	os_process_args_add_argf(args, "%d", (int)audio_output_get_channels(audio));
+	obs_data_release(settings);
 }
 
 static void log_muxer_params(struct ffmpeg_muxer *stream, const char *settings)
@@ -343,27 +345,83 @@ static void log_muxer_params(struct ffmpeg_muxer *stream, const char *settings)
 	av_dict_free(&dict);
 }
 
-static void add_stream_key(os_process_args_t *args, struct ffmpeg_muxer *stream)
+static void resolve_muxer_settings(struct ffmpeg_muxer *stream, struct dstr *mux)
 {
-	os_process_args_add_arg(args, dstr_is_empty(&stream->stream_key) ? "" : stream->stream_key.array);
-}
-
-static void add_muxer_params(os_process_args_t *args, struct ffmpeg_muxer *stream)
-{
-	struct dstr mux = {0};
-
 	if (dstr_is_empty(&stream->muxer_settings)) {
 		obs_data_t *settings = obs_output_get_settings(stream->output);
-		dstr_copy(&mux, obs_data_get_string(settings, "muxer_settings"));
+		dstr_copy(mux, obs_data_get_string(settings, "muxer_settings"));
 		obs_data_release(settings);
 	} else {
-		dstr_copy(&mux, stream->muxer_settings.array);
+		dstr_copy(mux, stream->muxer_settings.array);
 	}
 
-	log_muxer_params(stream, mux.array);
-	os_process_args_add_arg(args, mux.array ? mux.array : "");
+	log_muxer_params(stream, mux->array);
+}
 
-	dstr_free(&mux);
+/* Fallback used when the Go core is not installed. Keep the argument order in
+ * sync with core/internal/muxargs. */
+static void append_mux_args(os_process_args_t *args, const struct replay_core_mux_request *request)
+{
+	const struct replay_core_video_track *video = request->video;
+
+	os_process_args_add_arg(args, request->path);
+	os_process_args_add_argf(args, "%d", video ? 1 : 0);
+	os_process_args_add_argf(args, "%d", request->audio_count);
+
+	if (video) {
+		os_process_args_add_arg(args, video->codec);
+		os_process_args_add_argf(args, "%d", video->bitrate);
+		os_process_args_add_argf(args, "%d", video->width);
+		os_process_args_add_argf(args, "%d", video->height);
+		os_process_args_add_argf(args, "%d", video->color_primaries);
+		os_process_args_add_argf(args, "%d", video->color_trc);
+		os_process_args_add_argf(args, "%d", video->colorspace);
+		os_process_args_add_argf(args, "%d", video->color_range);
+		os_process_args_add_argf(args, "%d", video->chroma_location);
+		os_process_args_add_argf(args, "%d", video->max_luminance);
+		os_process_args_add_argf(args, "%d", video->fps_num);
+		os_process_args_add_argf(args, "%d", video->fps_den);
+		os_process_args_add_argf(args, "%d", video->codec_tag);
+	}
+
+	if (request->audio_count > 0) {
+		os_process_args_add_arg(args, request->audio[0].codec);
+
+		for (int i = 0; i < request->audio_count; i++) {
+			const struct replay_core_audio_track *track = &request->audio[i];
+
+			os_process_args_add_arg(args, track->name);
+			os_process_args_add_argf(args, "%d", track->bitrate);
+			os_process_args_add_argf(args, "%d", track->sample_rate);
+			os_process_args_add_argf(args, "%d", track->frame_size);
+			os_process_args_add_argf(args, "%d", track->priming_samples);
+			os_process_args_add_argf(args, "%d", track->channels);
+		}
+	}
+
+	os_process_args_add_arg(args, request->stream_key);
+	os_process_args_add_arg(args, request->muxer_settings);
+}
+
+/* Appends the arguments produced by the Go core. Returns false when the core is
+ * missing or rejected the request, so the caller can take the fallback. */
+static bool append_mux_args_from_core(os_process_args_t *args, const struct replay_core_mux_request *request)
+{
+	size_t len = 0;
+	const char *buffer = replay_core_build_mux_args(request, &len);
+
+	if (!buffer || len == 0) {
+		replay_core_free_args(buffer);
+		return false;
+	}
+
+	const char *end = buffer + len;
+	for (const char *arg = buffer; arg < end; arg += strlen(arg) + 1) {
+		os_process_args_add_arg(args, arg);
+	}
+
+	replay_core_free_args(buffer);
+	return true;
 }
 
 #ifdef _WIN32
@@ -376,6 +434,10 @@ static void build_command_line(struct ffmpeg_muxer *stream, os_process_args_t **
 {
 	obs_encoder_t *vencoder = obs_output_get_video_encoder(stream->output);
 	obs_encoder_t *aencoders[MAX_AUDIO_MIXES];
+	struct replay_core_video_track video = {0};
+	struct replay_core_audio_track audio[MAX_AUDIO_MIXES] = {0};
+	struct replay_core_mux_request request = {0};
+	struct dstr mux = {0};
 	int num_tracks = 0;
 
 	for (;;) {
@@ -386,6 +448,12 @@ static void build_command_line(struct ffmpeg_muxer *stream, os_process_args_t **
 
 		aencoders[num_tracks] = aencoder;
 		num_tracks++;
+
+		/* libobs stops at MAX_AUDIO_MIXES; keep the arrays below in bounds
+		 * even if that limit ever changes. */
+		if (num_tracks == MAX_AUDIO_MIXES) {
+			break;
+		}
 	}
 
 	char *exe = os_get_executable_path_ptr(FFMPEG_MUX);
@@ -393,24 +461,33 @@ static void build_command_line(struct ffmpeg_muxer *stream, os_process_args_t **
 	bfree(exe);
 
 	dstr_copy(&stream->path, path);
-	os_process_args_add_arg(*args, path);
-	os_process_args_add_argf(*args, "%d", vencoder ? 1 : 0);
-	os_process_args_add_argf(*args, "%d", num_tracks);
 
 	if (vencoder) {
-		add_video_encoder_params(stream, *args, vencoder);
+		collect_video_params(stream, vencoder, &video);
+	}
+	for (int i = 0; i < num_tracks; i++) {
+		collect_audio_params(aencoders[i], &audio[i]);
 	}
 
-	if (num_tracks) {
-		os_process_args_add_arg(*args, obs_encoder_get_codec(aencoders[0]));
+	resolve_muxer_settings(stream, &mux);
 
-		for (int i = 0; i < num_tracks; i++) {
-			add_audio_encoder_params(*args, aencoders[i]);
+	request.path = path;
+	request.stream_key = dstr_is_empty(&stream->stream_key) ? "" : stream->stream_key.array;
+	request.muxer_settings = mux.array ? mux.array : "";
+	request.video = vencoder ? &video : NULL;
+	request.audio = audio;
+	request.audio_count = num_tracks;
+
+	if (append_mux_args_from_core(*args, &request)) {
+		info("Built the ffmpeg-mux command line with replay core %s", replay_core_version());
+	} else {
+		if (replay_core_available()) {
+			warn("Replay core could not build the ffmpeg-mux command line, using the fallback");
 		}
+		append_mux_args(*args, &request);
 	}
 
-	add_stream_key(*args, stream);
-	add_muxer_params(*args, stream);
+	dstr_free(&mux);
 }
 
 void start_pipe(struct ffmpeg_muxer *stream, const char *path)
