@@ -189,10 +189,10 @@ func replay_core_plan_packets(packets *C.replay_core_packet_meta, count C.size_t
 
 	out := unsafe.Slice((*C.replay_core_prepared_packet)(buffer), len(plan))
 	for i, entry := range plan {
-		out[i].source_index = int32(entry.SourceIndex)
-		out[i].dts_usec = entry.DtsUsec
-		out[i].dts = entry.Dts
-		out[i].pts = entry.Pts
+		out[i].source_index = C.int32_t(entry.SourceIndex)
+		out[i].dts_usec = C.int64_t(entry.DtsUsec)
+		out[i].dts = C.int64_t(entry.Dts)
+		out[i].pts = C.int64_t(entry.Pts)
 	}
 
 	*outCount = C.size_t(len(plan))
