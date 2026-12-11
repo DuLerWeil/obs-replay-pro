@@ -1,0 +1,50 @@
+name: Go migration
+
+on:
+  pull_request:
+    paths:
+      - "core/**"
+      - "desktop/**"
+      - ".github/workflows/go-migration.yml"
+  push:
+    branches:
+      - "migration/**"
+    paths:
+      - "core/**"
+      - "desktop/**"
+      - ".github/workflows/go-migration.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  core-tests:
+    name: Core tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache-dependency-path: core/go.mod
+      - name: Test core packages
+        working-directory: core
+        run: go test ./...
+
+  desktop-windows:
+    name: Native desktop build (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache-dependency-path: desktop/go.mod
+      - name: Resolve desktop dependencies
+        working-directory: desktop
+        run: go mod download
+      - name: Build desktop application
+        working-directory: desktop
+        env:
+          CGO_ENABLED: "0"
+        run: go build -trimpath -ldflags="-s -w" -o ReplayPro.exe .
