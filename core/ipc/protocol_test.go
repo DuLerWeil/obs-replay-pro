@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"testing"
@@ -29,8 +30,7 @@ func TestMessageRoundTrip(t *testing.T) {
 
 func TestReadMessageRejectsOversizedFrame(t *testing.T) {
 	var header [4]byte
-	header[0] = byte(MaxMessageSize + 1)
-	header[1] = byte((MaxMessageSize + 1) >> 8)
+	binary.LittleEndian.PutUint32(header[:], MaxMessageSize+1)
 	_, err := ReadMessage(bytes.NewReader(header[:]))
 	if !errors.Is(err, ErrMessageTooLarge) {
 		t.Fatalf("got %v, want ErrMessageTooLarge", err)
@@ -47,7 +47,9 @@ func TestReadMessageRejectsTruncatedFrame(t *testing.T) {
 func TestReadMessageRejectsWrongVersion(t *testing.T) {
 	wire := []byte(`{"version":99,"type":"hello"}`)
 	var framed bytes.Buffer
-	framed.Write([]byte{byte(len(wire)), 0, 0, 0})
+	var header [4]byte
+	binary.LittleEndian.PutUint32(header[:], uint32(len(wire)))
+	framed.Write(header[:])
 	framed.Write(wire)
 	_, err := ReadMessage(&framed)
 	if !errors.Is(err, ErrInvalidMessage) {
