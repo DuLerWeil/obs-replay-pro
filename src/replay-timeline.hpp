@@ -7,6 +7,11 @@
 #include <functional>
 
 class QPainter;
+class QMouseEvent;
+class QWheelEvent;
+
+struct replay_core_timeline_effects;
+struct replay_core_timeline_event;
 
 /* A range on the replay timeline, expressed in the cache's microsecond clock. */
 struct ReplaySelection {
@@ -16,11 +21,13 @@ struct ReplaySelection {
 
 /* Interactive timeline used by the replay dock. It draws the configured cache
  * window with a ruler anchored on the live edge, the playhead and every
- * selection. Dragging seeks, Shift+drag shapes a selection and the wheel zooms,
- * following the gesture model of the replay panel's timeline. */
+ * selection. The interaction model itself lives in the Go core, so gestures can
+ * be changed and rebuilt without touching this shell: every event is forwarded
+ * as data and the resulting state is mirrored back for painting. */
 class ReplayTimeline : public QWidget {
 public:
 	explicit ReplayTimeline(QWidget *parent = nullptr);
+	~ReplayTimeline() override;
 
 	void setRange(qint64 startUsec, qint64 endUsec);
 	void setPlayhead(qint64 usec);
@@ -74,22 +81,22 @@ private:
 	qint64 axisEnd() const;
 	qint64 axisStart() const;
 	QRect grooveRect() const;
-	void clampZoom();
 	void drawRuler(QPainter &painter, int left, int width, int axisLine) const;
-
-	qint64 rawTimeAtPosition(int x) const;
-	qint64 timeAtPosition(int x) const;
 	int positionAtTime(qint64 usec) const;
-	bool playheadHit(const QPoint &pos) const;
+
+	/* Pulls the paint-side mirror back from the core after a call. */
+	void refreshFromModel();
+	/* Repaints, updates the cursor and turns the core's flags into the widget's
+	 * callbacks. */
+	void applyEffects(const replay_core_timeline_effects &effects);
+	struct replay_core_timeline_event buildEvent(const QMouseEvent *event) const;
 	void notifySelectionChanged();
 	void notifyPlayheadChanged();
-	void updateLiveSelection();
-	void trimLastSelection();
-	/* Ends the clip under the cursor (or starts one from the buffer's beginning)
-	 * at the moment the given x maps to. Shared by the double-click event and the
-	 * press-based double-click detection. */
-	void setSelectionEndAt(int x);
 
+	void *model_ = nullptr;
+
+	/* Mirror of the core state, refreshed by refreshFromModel(). Painting and
+	 * the ruler keep working on plain members. */
 	qint64 rangeStart_ = 0;
 	qint64 rangeEnd_ = 0;
 	qint64 playhead_ = 0;
@@ -100,23 +107,6 @@ private:
 
 	int hoverIndex_ = -1;
 	int highlightedIndex_ = -1;
-	bool scrubbing_ = false;
-	bool draggingSelection_ = false;
-	bool selectionFollowsLive_ = false;
-	bool pressHitMarker_ = false;
-	/* Right-button drag pans the zoomed scale sideways. */
-	bool panning_ = false;
-	bool panMoved_ = false;
-	QPoint panAnchorPos_;
-	qint64 panAnchorAxisEnd_ = 0;
-	qint64 dragAnchor_ = 0;
-	qint64 positionBeforePress_ = 0;
-	bool positionPressMoved_ = false;
-	qint64 lastLiveEmitMs_ = 0;
-	qint64 lastRightPressMs_ = 0;
-	QPoint lastRightPressPos_;
-	qint64 lastLeftPressMs_ = 0;
-	QPoint lastLeftPressPos_;
 
 	std::function<void()> onSelectionsChanged_;
 	std::function<void(qint64)> onPlayheadChanged_;

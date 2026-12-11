@@ -1,5 +1,7 @@
 #include "core-bridge.h"
 
+#include <string.h>
+
 /* The core is a Go shared library loaded on demand so a build without it (or a
  * broken installation) still leaves the plugin working through the built-in
  * argument assembly. Only Windows is wired up for now; the other platforms
@@ -21,12 +23,51 @@ typedef struct replay_core_prepared_packet *(__cdecl *core_plan_packets_fn)(cons
 									    size_t *out_count);
 typedef void(__cdecl *core_free_fn)(const char *args);
 
+typedef uintptr_t(__cdecl *core_timeline_create_fn)(void);
+typedef void(__cdecl *core_timeline_destroy_fn)(uintptr_t handle);
+typedef void(__cdecl *core_timeline_state_fn)(uintptr_t handle, struct replay_core_timeline_state *out);
+typedef int32_t(__cdecl *core_timeline_selections_fn)(uintptr_t handle, struct replay_core_timeline_selection *out,
+						      int32_t capacity);
+typedef void(__cdecl *core_timeline_set_range_fn)(uintptr_t handle, int64_t start_usec, int64_t end_usec,
+						  int64_t now_ms, struct replay_core_timeline_effects *out);
+typedef void(__cdecl *core_timeline_set_time_fn)(uintptr_t handle, int64_t usec,
+						 struct replay_core_timeline_effects *out);
+typedef void(__cdecl *core_timeline_set_index_fn)(uintptr_t handle, int32_t index,
+						  struct replay_core_timeline_effects *out);
+typedef void(__cdecl *core_timeline_effects_fn)(uintptr_t handle, struct replay_core_timeline_effects *out);
+typedef void(__cdecl *core_timeline_set_selections_fn)(uintptr_t handle,
+						       const struct replay_core_timeline_selection *selections,
+						       int32_t count, struct replay_core_timeline_effects *out);
+typedef void(__cdecl *core_timeline_event_fn)(uintptr_t handle, const struct replay_core_timeline_event *event,
+					      struct replay_core_timeline_effects *out);
+typedef void(__cdecl *core_timeline_wheel_fn)(uintptr_t handle, int32_t delta, int32_t x, int32_t width,
+					      struct replay_core_timeline_effects *out);
+
 static INIT_ONCE core_once = INIT_ONCE_STATIC_INIT;
 static HMODULE core_module;
 static core_version_fn core_version;
 static core_mux_args_fn core_mux_args;
 static core_plan_packets_fn core_plan_packets;
 static core_free_fn core_free_args;
+static core_timeline_create_fn core_timeline_create;
+static core_timeline_destroy_fn core_timeline_destroy;
+static core_timeline_state_fn core_timeline_state;
+static core_timeline_selections_fn core_timeline_selections;
+static core_timeline_set_range_fn core_timeline_set_range;
+static core_timeline_set_time_fn core_timeline_set_playhead;
+static core_timeline_set_time_fn core_timeline_set_max_duration;
+static core_timeline_effects_fn core_timeline_reset_zoom;
+static core_timeline_set_selections_fn core_timeline_set_selections;
+static core_timeline_set_index_fn core_timeline_remove_selection;
+static core_timeline_effects_fn core_timeline_clear_selections;
+static core_timeline_set_index_fn core_timeline_set_highlighted;
+static core_timeline_set_time_fn core_timeline_move_selection_endpoint;
+static core_timeline_event_fn core_timeline_mouse_press;
+static core_timeline_event_fn core_timeline_mouse_move;
+static core_timeline_event_fn core_timeline_mouse_release;
+static core_timeline_event_fn core_timeline_mouse_double_click;
+static core_timeline_wheel_fn core_timeline_wheel;
+static core_timeline_effects_fn core_timeline_leave;
 
 static BOOL CALLBACK load_core(PINIT_ONCE once, PVOID parameter, PVOID *context)
 {
@@ -72,13 +113,73 @@ static BOOL CALLBACK load_core(PINIT_ONCE once, PVOID parameter, PVOID *context)
 	core_plan_packets = (core_plan_packets_fn)GetProcAddress(core_module, "replay_core_plan_packets");
 	core_free_args = (core_free_fn)GetProcAddress(core_module, "replay_core_free_args");
 
-	if (!core_version || !core_mux_args || !core_plan_packets || !core_free_args) {
+	core_timeline_create = (core_timeline_create_fn)GetProcAddress(core_module, "replay_core_timeline_create");
+	core_timeline_destroy = (core_timeline_destroy_fn)GetProcAddress(core_module, "replay_core_timeline_destroy");
+	core_timeline_state =
+		(core_timeline_state_fn)GetProcAddress(core_module, "replay_core_timeline_snapshot");
+	core_timeline_selections =
+		(core_timeline_selections_fn)GetProcAddress(core_module, "replay_core_timeline_selections");
+	core_timeline_set_range =
+		(core_timeline_set_range_fn)GetProcAddress(core_module, "replay_core_timeline_set_range");
+	core_timeline_set_playhead =
+		(core_timeline_set_time_fn)GetProcAddress(core_module, "replay_core_timeline_set_playhead");
+	core_timeline_set_max_duration =
+		(core_timeline_set_time_fn)GetProcAddress(core_module, "replay_core_timeline_set_max_duration");
+	core_timeline_reset_zoom =
+		(core_timeline_effects_fn)GetProcAddress(core_module, "replay_core_timeline_reset_zoom");
+	core_timeline_set_selections =
+		(core_timeline_set_selections_fn)GetProcAddress(core_module, "replay_core_timeline_set_selections");
+	core_timeline_remove_selection =
+		(core_timeline_set_index_fn)GetProcAddress(core_module, "replay_core_timeline_remove_selection");
+	core_timeline_clear_selections =
+		(core_timeline_effects_fn)GetProcAddress(core_module, "replay_core_timeline_clear_selections");
+	core_timeline_set_highlighted =
+		(core_timeline_set_index_fn)GetProcAddress(core_module, "replay_core_timeline_set_highlighted");
+	core_timeline_move_selection_endpoint = (core_timeline_set_time_fn)GetProcAddress(
+		core_module, "replay_core_timeline_move_selection_endpoint");
+	core_timeline_mouse_press =
+		(core_timeline_event_fn)GetProcAddress(core_module, "replay_core_timeline_mouse_press");
+	core_timeline_mouse_move =
+		(core_timeline_event_fn)GetProcAddress(core_module, "replay_core_timeline_mouse_move");
+	core_timeline_mouse_release =
+		(core_timeline_event_fn)GetProcAddress(core_module, "replay_core_timeline_mouse_release");
+	core_timeline_mouse_double_click =
+		(core_timeline_event_fn)GetProcAddress(core_module, "replay_core_timeline_mouse_double_click");
+	core_timeline_wheel = (core_timeline_wheel_fn)GetProcAddress(core_module, "replay_core_timeline_wheel");
+	core_timeline_leave = (core_timeline_effects_fn)GetProcAddress(core_module, "replay_core_timeline_leave");
+
+	if (!core_version || !core_mux_args || !core_plan_packets || !core_free_args || !core_timeline_create ||
+	    !core_timeline_destroy || !core_timeline_state || !core_timeline_selections || !core_timeline_set_range ||
+	    !core_timeline_set_playhead || !core_timeline_set_max_duration || !core_timeline_reset_zoom ||
+	    !core_timeline_set_selections || !core_timeline_remove_selection || !core_timeline_clear_selections ||
+	    !core_timeline_set_highlighted || !core_timeline_move_selection_endpoint || !core_timeline_mouse_press ||
+	    !core_timeline_mouse_move || !core_timeline_mouse_release || !core_timeline_mouse_double_click ||
+	    !core_timeline_wheel || !core_timeline_leave) {
 		FreeLibrary(core_module);
 		core_module = NULL;
 		core_version = NULL;
 		core_mux_args = NULL;
 		core_plan_packets = NULL;
 		core_free_args = NULL;
+		core_timeline_create = NULL;
+		core_timeline_destroy = NULL;
+		core_timeline_state = NULL;
+		core_timeline_selections = NULL;
+		core_timeline_set_range = NULL;
+		core_timeline_set_playhead = NULL;
+		core_timeline_set_max_duration = NULL;
+		core_timeline_reset_zoom = NULL;
+		core_timeline_set_selections = NULL;
+		core_timeline_remove_selection = NULL;
+		core_timeline_clear_selections = NULL;
+		core_timeline_set_highlighted = NULL;
+		core_timeline_move_selection_endpoint = NULL;
+		core_timeline_mouse_press = NULL;
+		core_timeline_mouse_move = NULL;
+		core_timeline_mouse_release = NULL;
+		core_timeline_mouse_double_click = NULL;
+		core_timeline_wheel = NULL;
+		core_timeline_leave = NULL;
 	}
 
 	return TRUE;
@@ -133,6 +234,185 @@ void replay_core_free_prepared(const struct replay_core_prepared_packet *prepare
 	replay_core_free_args((const char *)prepared);
 }
 
+/* --------------------------------------------------------------- timeline */
+
+static uintptr_t timeline_handle(const void *timeline)
+{
+	return (uintptr_t)timeline;
+}
+
+static void clear_timeline_effects(struct replay_core_timeline_effects *out)
+{
+	if (!out) {
+		return;
+	}
+	memset(out, 0, sizeof(*out));
+	out->cursor = -1;
+}
+
+void *replay_core_timeline_create(void)
+{
+	if (!replay_core_available()) {
+		return NULL;
+	}
+	return (void *)core_timeline_create();
+}
+
+void replay_core_timeline_destroy(void *timeline)
+{
+	if (timeline && replay_core_available()) {
+		core_timeline_destroy(timeline_handle(timeline));
+	}
+}
+
+void replay_core_timeline_snapshot(const void *timeline, struct replay_core_timeline_state *out)
+{
+	if (!out) {
+		return;
+	}
+	memset(out, 0, sizeof(*out));
+	if (timeline && replay_core_available()) {
+		core_timeline_state(timeline_handle(timeline), out);
+	}
+}
+
+int32_t replay_core_timeline_selections(const void *timeline, struct replay_core_timeline_selection *out,
+					int32_t capacity)
+{
+	if (!timeline || !replay_core_available()) {
+		return 0;
+	}
+	return core_timeline_selections(timeline_handle(timeline), out, capacity);
+}
+
+void replay_core_timeline_set_range(void *timeline, int64_t start_usec, int64_t end_usec, int64_t now_ms,
+				    struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && replay_core_available()) {
+		core_timeline_set_range(timeline_handle(timeline), start_usec, end_usec, now_ms, out);
+	}
+}
+
+void replay_core_timeline_set_playhead(void *timeline, int64_t usec, struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && replay_core_available()) {
+		core_timeline_set_playhead(timeline_handle(timeline), usec, out);
+	}
+}
+
+void replay_core_timeline_set_max_duration(void *timeline, int64_t usec, struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && replay_core_available()) {
+		core_timeline_set_max_duration(timeline_handle(timeline), usec, out);
+	}
+}
+
+void replay_core_timeline_reset_zoom(void *timeline, struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && replay_core_available()) {
+		core_timeline_reset_zoom(timeline_handle(timeline), out);
+	}
+}
+
+void replay_core_timeline_set_selections(void *timeline, const struct replay_core_timeline_selection *selections,
+					 int32_t count, struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && replay_core_available()) {
+		core_timeline_set_selections(timeline_handle(timeline), selections, count, out);
+	}
+}
+
+void replay_core_timeline_remove_selection(void *timeline, int32_t index, struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && replay_core_available()) {
+		core_timeline_remove_selection(timeline_handle(timeline), index, out);
+	}
+}
+
+void replay_core_timeline_clear_selections(void *timeline, struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && replay_core_available()) {
+		core_timeline_clear_selections(timeline_handle(timeline), out);
+	}
+}
+
+void replay_core_timeline_set_highlighted(void *timeline, int32_t index, struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && replay_core_available()) {
+		core_timeline_set_highlighted(timeline_handle(timeline), index, out);
+	}
+}
+
+void replay_core_timeline_move_selection_endpoint(void *timeline, int64_t usec,
+						  struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && replay_core_available()) {
+		core_timeline_move_selection_endpoint(timeline_handle(timeline), usec, out);
+	}
+}
+
+void replay_core_timeline_mouse_press(void *timeline, const struct replay_core_timeline_event *event,
+				      struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && event && replay_core_available()) {
+		core_timeline_mouse_press(timeline_handle(timeline), event, out);
+	}
+}
+
+void replay_core_timeline_mouse_move(void *timeline, const struct replay_core_timeline_event *event,
+				     struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && event && replay_core_available()) {
+		core_timeline_mouse_move(timeline_handle(timeline), event, out);
+	}
+}
+
+void replay_core_timeline_mouse_release(void *timeline, const struct replay_core_timeline_event *event,
+					struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && event && replay_core_available()) {
+		core_timeline_mouse_release(timeline_handle(timeline), event, out);
+	}
+}
+
+void replay_core_timeline_mouse_double_click(void *timeline, const struct replay_core_timeline_event *event,
+					     struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && event && replay_core_available()) {
+		core_timeline_mouse_double_click(timeline_handle(timeline), event, out);
+	}
+}
+
+void replay_core_timeline_wheel(void *timeline, int32_t delta, int32_t x, int32_t width,
+				struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && replay_core_available()) {
+		core_timeline_wheel(timeline_handle(timeline), delta, x, width, out);
+	}
+}
+
+void replay_core_timeline_leave(void *timeline, struct replay_core_timeline_effects *out)
+{
+	clear_timeline_effects(out);
+	if (timeline && replay_core_available()) {
+		core_timeline_leave(timeline_handle(timeline), out);
+	}
+}
+
 #else
 
 bool replay_core_available(void)
@@ -174,6 +454,150 @@ struct replay_core_prepared_packet *replay_core_plan_packets(const struct replay
 void replay_core_free_prepared(const struct replay_core_prepared_packet *prepared)
 {
 	(void)prepared;
+}
+
+/* --------------------------------------------------------------- timeline */
+
+void *replay_core_timeline_create(void)
+{
+	return NULL;
+}
+
+void replay_core_timeline_destroy(void *timeline)
+{
+	(void)timeline;
+}
+
+void replay_core_timeline_snapshot(const void *timeline, struct replay_core_timeline_state *out)
+{
+	(void)timeline;
+	if (out) {
+		memset(out, 0, sizeof(*out));
+	}
+}
+
+int32_t replay_core_timeline_selections(const void *timeline, struct replay_core_timeline_selection *out,
+					int32_t capacity)
+{
+	(void)timeline;
+	(void)out;
+	(void)capacity;
+	return 0;
+}
+
+void replay_core_timeline_set_range(void *timeline, int64_t start_usec, int64_t end_usec, int64_t now_ms,
+				    struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)start_usec;
+	(void)end_usec;
+	(void)now_ms;
+	(void)out;
+}
+
+void replay_core_timeline_set_playhead(void *timeline, int64_t usec, struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)usec;
+	(void)out;
+}
+
+void replay_core_timeline_set_max_duration(void *timeline, int64_t usec, struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)usec;
+	(void)out;
+}
+
+void replay_core_timeline_reset_zoom(void *timeline, struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)out;
+}
+
+void replay_core_timeline_set_selections(void *timeline, const struct replay_core_timeline_selection *selections,
+					 int32_t count, struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)selections;
+	(void)count;
+	(void)out;
+}
+
+void replay_core_timeline_remove_selection(void *timeline, int32_t index, struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)index;
+	(void)out;
+}
+
+void replay_core_timeline_clear_selections(void *timeline, struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)out;
+}
+
+void replay_core_timeline_set_highlighted(void *timeline, int32_t index, struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)index;
+	(void)out;
+}
+
+void replay_core_timeline_move_selection_endpoint(void *timeline, int64_t usec,
+						  struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)usec;
+	(void)out;
+}
+
+void replay_core_timeline_mouse_press(void *timeline, const struct replay_core_timeline_event *event,
+				      struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)event;
+	(void)out;
+}
+
+void replay_core_timeline_mouse_move(void *timeline, const struct replay_core_timeline_event *event,
+				     struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)event;
+	(void)out;
+}
+
+void replay_core_timeline_mouse_release(void *timeline, const struct replay_core_timeline_event *event,
+					struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)event;
+	(void)out;
+}
+
+void replay_core_timeline_mouse_double_click(void *timeline, const struct replay_core_timeline_event *event,
+					     struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)event;
+	(void)out;
+}
+
+void replay_core_timeline_wheel(void *timeline, int32_t delta, int32_t x, int32_t width,
+				struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)delta;
+	(void)x;
+	(void)width;
+	(void)out;
+}
+
+void replay_core_timeline_leave(void *timeline, struct replay_core_timeline_effects *out)
+{
+	(void)timeline;
+	(void)out;
 }
 
 #endif

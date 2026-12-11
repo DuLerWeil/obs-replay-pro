@@ -13,7 +13,7 @@ import (
 )
 
 // Version is reported in the plugin log and by the bridge.
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 // MaxAudioTracks mirrors MAX_AUDIO_MIXES in libobs.
 const MaxAudioTracks = 6
