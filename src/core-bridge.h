@@ -79,6 +79,10 @@ const char *replay_core_version(void);
 bool replay_core_ui_start(void);
 void replay_core_ui_stop(void);
 void replay_core_ui_update_media_state(bool video_active, bool audio_active);
+void replay_core_ui_update_dock_state(int32_t buffer_active, int64_t buffer_start, int64_t buffer_end,
+				      int64_t max_duration, int64_t playhead, int32_t playing,
+				      int32_t export_state, int32_t export_error, int32_t selection_count);
+int32_t replay_core_ui_take_action(void);
 
 /* Returns the ffmpeg-mux arguments (argv[0] excluded) as a NUL separated,
  * NUL terminated buffer and stores its length in *len. NULL on failure. */
