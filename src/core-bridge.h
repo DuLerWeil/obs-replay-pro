@@ -75,6 +75,10 @@ bool replay_core_available(void);
 /* Version string of the loaded core, or an empty string when unavailable. */
 const char *replay_core_version(void);
 
+/* Starts/stops the in-process GOUI window when the Go core is available. */
+bool replay_core_ui_start(void);
+void replay_core_ui_stop(void);
+
 /* Returns the ffmpeg-mux arguments (argv[0] excluded) as a NUL separated,
  * NUL terminated buffer and stores its length in *len. NULL on failure. */
 const char *replay_core_build_mux_args(const struct replay_core_mux_request *request, size_t *len);
