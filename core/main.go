@@ -201,6 +201,28 @@ func replay_core_ui_update_media_state(videoActive C.int32_t, audioActive C.int3
 	replayui.UpdateMediaState(videoActive != 0, audioActive != 0)
 }
 
+//export replay_core_ui_update_dock_state
+func replay_core_ui_update_dock_state(bufferActive C.int32_t, bufferStart C.int64_t, bufferEnd C.int64_t,
+	maxDuration C.int64_t, playhead C.int64_t, playing C.int32_t, exportState C.int32_t,
+	exportError C.int32_t, selectionCount C.int32_t) {
+	replayui.UpdateDockState(replayui.DockSnapshot{
+		BufferActive:   bufferActive != 0,
+		BufferStart:    int64(bufferStart),
+		BufferEnd:      int64(bufferEnd),
+		MaxDuration:    int64(maxDuration),
+		Playhead:       int64(playhead),
+		Playing:        playing != 0,
+		ExportState:    int32(exportState),
+		ExportError:    int32(exportError),
+		SelectionCount: int32(selectionCount),
+	})
+}
+
+//export replay_core_ui_take_action
+func replay_core_ui_take_action() C.int32_t {
+	return C.int32_t(replayui.TakeAction())
+}
+
 //export replay_core_version
 func replay_core_version() *C.char {
 	versionOnce.Do(func() {
