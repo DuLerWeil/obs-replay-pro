@@ -1994,12 +1994,29 @@ void replay_dock_create_controller(void)
 
 	g_dock = new ReplayDock();
 	g_controller_only = true;
+	g_startHotkey = obs_hotkey_register_frontend("obs-replay-pro.StartBuffer",
+						     obs_module_text("ReplayPro.HotkeyStart"),
+						     startBufferHotkey, g_dock);
+	g_stopHotkey = obs_hotkey_register_frontend("obs-replay-pro.StopBuffer",
+						    obs_module_text("ReplayPro.HotkeyStop"),
+						    stopBufferHotkey, g_dock);
+	syncHotkeyBindings();
 }
 
 void replay_dock_destroy_controller(void)
 {
 	if (!g_dock || !g_controller_only)
 		return;
+
+	if (g_startHotkey != OBS_INVALID_HOTKEY_ID) {
+		obs_hotkey_unregister(g_startHotkey);
+		g_startHotkey = OBS_INVALID_HOTKEY_ID;
+	}
+	if (g_stopHotkey != OBS_INVALID_HOTKEY_ID) {
+		obs_hotkey_unregister(g_stopHotkey);
+		g_stopHotkey = OBS_INVALID_HOTKEY_ID;
+	}
+	g_nativeHotkeySignature.clear();
 
 	delete g_dock;
 	g_dock = nullptr;
