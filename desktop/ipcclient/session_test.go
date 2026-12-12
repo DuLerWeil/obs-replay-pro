@@ -73,3 +73,22 @@ func TestHandshakeRequiresClientName(t *testing.T) {
 		t.Fatalf("got %v, want ipc.ErrInvalidMessage", err)
 	}
 }
+
+func TestHandshakeRejectsMismatchedResponseID(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+
+	go func() {
+		_, _ = ipc.ReadMessage(server)
+		message, _ := ipc.NewMessage(999, ipc.TypeHelloAck, struct {
+			Accepted bool `json:"accepted"`
+		}{Accepted: true})
+		_ = ipc.WriteMessage(server, message)
+	}()
+
+	err := NewSession(client).Handshake("desktop")
+	if !errors.Is(err, ErrHandshakeRejected) {
+		t.Fatalf("got %v, want ErrHandshakeRejected", err)
+	}
+}
