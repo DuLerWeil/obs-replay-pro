@@ -40,6 +40,15 @@ enum replay_export_state {
 	REPLAY_EXPORT_FAILED = 3,
 };
 
+/* Actions queued by GOUI and consumed on the OBS controller thread. */
+enum replay_ui_action {
+	REPLAY_UI_ACTION_NONE = 0,
+	REPLAY_UI_ACTION_TOGGLE_BUFFER = 1,
+	REPLAY_UI_ACTION_SAVE_REPLAY = 2,
+	REPLAY_UI_ACTION_TOGGLE_PLAYBACK = 3,
+	REPLAY_UI_ACTION_EXPORT_ALL = 4,
+};
+
 /* export_replay_selections.mode */
 enum replay_export_mode {
 	REPLAY_EXPORT_MODE_SEPARATE = 0,
