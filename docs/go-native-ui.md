@@ -21,7 +21,7 @@ the fallback can be removed and the Qt sources/dependencies retired.
 In GOUI mode, the visible window now exposes start/stop buffer, save replay,
 and export-all actions. A hidden `ReplayDock` controller is temporarily created
 without registering a visible Qt dock; it continues to own OBS output creation,
-encoder binding, the existing replay model/timer, and export orchestration. It
+encoder binding, native replay hotkey bindings, the existing replay model/timer, and export orchestration. It
 polls the Go action queue and publishes a compact dock snapshot to GOUI through
 the in-process C ABI. This is an intermediate migration seam, not the final
 removal of Qt from the backend. Playback controls remain withheld until the
