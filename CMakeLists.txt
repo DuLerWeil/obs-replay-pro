@@ -78,10 +78,10 @@ endif()
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 
-# The replay core lives in core/ and is built as a Go C shared library that the
-# plugin loads on demand (see src/core-bridge.c). Everything that needs libobs
-# or Qt stays in C/C++. Only Windows is wired up for now; elsewhere the plugin
-# uses the built-in fallback.
+# The Go core (including the in-process GOUI host) is built as a C shared
+# library and loaded by the plugin through src/core-bridge.c. The UI runs in
+# the OBS process; no desktop executable or IPC transport is used. The current
+# Go shared-library integration is enabled on Windows only.
 option(ENABLE_GO_CORE "Build and load the Go replay core" ON)
 
 if(WIN32 AND ENABLE_GO_CORE)
@@ -98,6 +98,7 @@ if(WIN32 AND ENABLE_GO_CORE)
     GLOB_RECURSE go_core_sources CONFIGURE_DEPENDS
     "${go_core_dir}/*.go"
     "${go_core_dir}/go.mod"
+    "${go_core_dir}/go.sum"
   )
   set(go_core_output "${CMAKE_CURRENT_BINARY_DIR}/go/$<CONFIG>/obs-replay-core.dll")
 
