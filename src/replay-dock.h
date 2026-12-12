@@ -12,6 +12,12 @@ void replay_dock_register(void);
  * owns the widget, so this only tells it to let go. */
 void replay_dock_unregister(void);
 
+/* Creates the Qt-backed OBS controller without registering a visible Qt dock.
+ * GOUI owns the visible window; this object temporarily reuses the existing
+ * OBS output/encoder orchestration until it is separated from QWidget. */
+void replay_dock_create_controller(void);
+void replay_dock_destroy_controller(void);
+
 #ifdef __cplusplus
 }
 #endif
