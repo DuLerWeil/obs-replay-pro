@@ -74,27 +74,33 @@ bool obs_module_load(void)
 	obs_log(LOG_INFO, "OBS Replay Pro loaded successfully (version %s)", PLUGIN_VERSION);
 	bool goui_started = false;
 	if (replay_core_available()) {
+		obs_log(LOG_INFO, "Replay core %s loaded", replay_core_version());
+#ifdef OBS_REPLAY_PRO_UI
+		/* The in-process GOUI host currently relies on the Qt-backed OBS
+		 * controller for output/encoder orchestration. Do not show a GOUI
+		 * window with inert controls in builds that omit that controller. */
 		goui_started = replay_core_ui_start();
 		if (goui_started) {
+			replay_dock_create_controller();
+			goui_controller_created = true;
 			obs_log(LOG_INFO, "GOUI replay window started inside OBS");
 		} else {
 			obs_log(LOG_WARNING, "GOUI replay window could not be started");
+			replay_dock_register();
+			legacy_dock_registered = true;
+			obs_log(LOG_INFO, "Using the Qt dock as the compatibility fallback");
 		}
-		obs_log(LOG_INFO, "Replay core %s loaded", replay_core_version());
+#else
+		obs_log(LOG_INFO, "GOUI host disabled because the Qt OBS controller is not built");
+#endif
 	} else {
 		obs_log(LOG_WARNING, "Replay core not found, using the built-in fallback");
-	}
-
 #ifdef OBS_REPLAY_PRO_UI
-	if (goui_started) {
-		replay_dock_create_controller();
-		goui_controller_created = true;
-	} else {
 		replay_dock_register();
 		legacy_dock_registered = true;
 		obs_log(LOG_INFO, "Using the Qt dock as the compatibility fallback");
-	}
 #endif
+	}
 
 	if (goui_started) {
 		/* Raw callbacks are independent of the encoded replay output. They
