@@ -17,6 +17,8 @@ static const wchar_t core_dll_name[] = L"obs-replay-core.dll";
 static const char core_marker;
 
 typedef const char *(__cdecl *core_version_fn)(void);
+typedef int32_t(__cdecl *core_ui_start_fn)(void);
+typedef void(__cdecl *core_ui_stop_fn)(void);
 typedef const char *(__cdecl *core_mux_args_fn)(const struct replay_core_mux_request *request, size_t *len);
 typedef struct replay_core_prepared_packet *(__cdecl *core_plan_packets_fn)(const struct replay_core_packet_meta *packets,
 									    size_t count, int64_t base_offset_usec,
@@ -71,6 +73,8 @@ typedef int32_t(__cdecl *core_dock_ranges_fn)(uintptr_t handle, int32_t all, str
 static INIT_ONCE core_once = INIT_ONCE_STATIC_INIT;
 static HMODULE core_module;
 static core_version_fn core_version;
+static core_ui_start_fn core_ui_start;
+static core_ui_stop_fn core_ui_stop;
 static core_mux_args_fn core_mux_args;
 static core_plan_packets_fn core_plan_packets;
 static core_free_fn core_free_args;
@@ -154,6 +158,8 @@ static BOOL CALLBACK load_core(PINIT_ONCE once, PVOID parameter, PVOID *context)
 	}
 
 	core_version = (core_version_fn)GetProcAddress(core_module, "replay_core_version");
+	core_ui_start = (core_ui_start_fn)GetProcAddress(core_module, "replay_core_ui_start");
+	core_ui_stop = (core_ui_stop_fn)GetProcAddress(core_module, "replay_core_ui_stop");
 	core_mux_args = (core_mux_args_fn)GetProcAddress(core_module, "replay_core_build_mux_args");
 	core_plan_packets = (core_plan_packets_fn)GetProcAddress(core_module, "replay_core_plan_packets");
 	core_free_args = (core_free_fn)GetProcAddress(core_module, "replay_core_free_args");
@@ -292,6 +298,18 @@ const char *replay_core_version(void)
 		return "";
 	}
 	return core_version();
+}
+
+bool replay_core_ui_start(void)
+{
+	return replay_core_available() && core_ui_start && core_ui_start() != 0;
+}
+
+void replay_core_ui_stop(void)
+{
+	if (replay_core_available() && core_ui_stop) {
+		core_ui_stop();
+	}
 }
 
 const char *replay_core_build_mux_args(const struct replay_core_mux_request *request, size_t *len)
@@ -691,6 +709,15 @@ bool replay_core_available(void)
 const char *replay_core_version(void)
 {
 	return "";
+}
+
+bool replay_core_ui_start(void)
+{
+	return false;
+}
+
+void replay_core_ui_stop(void)
+{
 }
 
 const char *replay_core_build_mux_args(const struct replay_core_mux_request *request, size_t *len)
