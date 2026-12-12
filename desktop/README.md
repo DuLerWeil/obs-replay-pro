@@ -12,9 +12,13 @@ go mod tidy
 go run .
 ```
 
-The desktop shell currently provides the application/window skeleton. It does
-not yet connect to OBS. The transport-neutral, versioned control protocol lives
-in `../core/ipc`.
+The desktop shell now lays out the replay workspace (preview, status, timeline,
+clips, and export areas) and clearly reports the disconnected state. The UI is
+still read-only scaffolding until a platform transport and OBS-side server are
+connected. `ipcclient.Session` implements the framed hello/hello_ack handshake
+and serialized control-message writes over an injected stream. Its tests use
+`net.Pipe`; they do not imply that a named-pipe transport or OBS server exists.
+The transport-neutral, versioned control protocol lives in `../core/ipc`.
 
 ## Architecture boundary
 
