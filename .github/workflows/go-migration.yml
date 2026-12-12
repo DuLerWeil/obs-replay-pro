@@ -15,6 +15,7 @@ on:
       - "core/**"
       - "src/core-bridge.*"
       - "src/plugin-main.c"
+      - "CMakeLists.txt"
       - ".github/workflows/go-migration.yml"
 
 permissions:
@@ -46,9 +47,9 @@ jobs:
         with:
           go-version: "1.25.x"
           cache-dependency-path: core/go.mod
-      - name: Resolve GoUI dependencies
+      - name: Resolve and lock GoUI dependencies
         working-directory: core
-        run: go mod download
+        run: go mod tidy
       - name: Compile in-process GOUI host
         working-directory: core
         env:
