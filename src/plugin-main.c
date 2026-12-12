@@ -37,6 +37,7 @@ static bool legacy_dock_registered;
 static volatile bool raw_video_seen;
 static volatile bool raw_audio_seen;
 static float media_ui_tick_elapsed;
+static bool raw_callbacks_registered;
 
 static void raw_video_callback(void *param, struct video_data *frame)
 {
@@ -69,16 +70,6 @@ bool obs_module_load(void)
 {
 	obs_register_output(&obs_replay_pro_output);
 
-	/* Raw callbacks are independent of the encoded replay output. They only
-	 * observe callback presence; OBS-owned buffers are never retained. */
-	os_atomic_set_bool(&raw_video_seen, false);
-	os_atomic_set_bool(&raw_audio_seen, false);
-	media_ui_tick_elapsed = 0.0f;
-	obs_add_raw_video_callback(NULL, raw_video_callback, NULL);
-	for (size_t mix = 0; mix < MAX_AUDIO_MIXES; mix++)
-		obs_add_raw_audio_callback(mix, NULL, raw_audio_callback, NULL);
-	obs_add_tick_callback(media_ui_tick, NULL);
-
 	obs_log(LOG_INFO, "OBS Replay Pro loaded successfully (version %s)", PLUGIN_VERSION);
 	bool goui_started = false;
 	if (replay_core_available()) {
@@ -100,15 +91,31 @@ bool obs_module_load(void)
 		obs_log(LOG_INFO, "Using the Qt dock as the compatibility fallback");
 	}
 #endif
+
+	if (goui_started) {
+		/* Raw callbacks are independent of the encoded replay output. They
+		 * only observe callback presence; OBS-owned buffers are never retained. */
+		os_atomic_set_bool(&raw_video_seen, false);
+		os_atomic_set_bool(&raw_audio_seen, false);
+		media_ui_tick_elapsed = 0.0f;
+		obs_add_raw_video_callback(NULL, raw_video_callback, NULL);
+		for (size_t mix = 0; mix < MAX_AUDIO_MIXES; mix++)
+			obs_add_raw_audio_callback(mix, NULL, raw_audio_callback, NULL);
+		obs_add_tick_callback(media_ui_tick, NULL);
+		raw_callbacks_registered = true;
+	}
 	return true;
 }
 
 void obs_module_unload(void)
 {
-	obs_remove_tick_callback(media_ui_tick, NULL);
-	obs_remove_raw_video_callback(raw_video_callback, NULL);
-	for (size_t mix = 0; mix < MAX_AUDIO_MIXES; mix++)
-		obs_remove_raw_audio_callback(mix, raw_audio_callback, NULL);
+	if (raw_callbacks_registered) {
+		obs_remove_tick_callback(media_ui_tick, NULL);
+		obs_remove_raw_video_callback(raw_video_callback, NULL);
+		for (size_t mix = 0; mix < MAX_AUDIO_MIXES; mix++)
+			obs_remove_raw_audio_callback(mix, raw_audio_callback, NULL);
+		raw_callbacks_registered = false;
+	}
 
 #ifdef OBS_REPLAY_PRO_UI
 	if (legacy_dock_registered) {
