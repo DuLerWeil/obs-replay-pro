@@ -8,7 +8,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/finders")
 project(${_name} VERSION ${_version})
 
 option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
-option(ENABLE_QT "Use Qt functionality" ON)
+option(ENABLE_QT "Build the legacy Qt dock (not required by the GOUI plugin)" OFF)
 
 include(compilerconfig)
 include(defaults)
@@ -52,6 +52,8 @@ target_sources(
   ${CMAKE_PROJECT_NAME}
   PRIVATE
     src/plugin-main.c
+    src/replay-controller.cpp
+    src/replay-controller.h
     src/core-bridge.c
     src/core-bridge.h
     src/ffmpeg-mux.h
@@ -132,5 +134,5 @@ if(WIN32 AND ENABLE_GO_CORE)
   add_dependencies(${CMAKE_PROJECT_NAME} obs-replay-core)
   install(FILES "${go_core_output}" DESTINATION "${CMAKE_PROJECT_NAME}/bin/64bit")
 else()
-  message(STATUS "Go replay core disabled: the plugin uses the built-in fallback")
+  message(STATUS "Go replay core disabled: GOUI and its replay controller will not be started")
 endif()
