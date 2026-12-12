@@ -32,6 +32,7 @@ OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
 
 #ifdef OBS_REPLAY_PRO_UI
 static bool legacy_dock_registered;
+static bool goui_controller_created;
 #endif
 
 static volatile bool raw_video_seen;
@@ -85,7 +86,10 @@ bool obs_module_load(void)
 	}
 
 #ifdef OBS_REPLAY_PRO_UI
-	if (!goui_started) {
+	if (goui_started) {
+		replay_dock_create_controller();
+		goui_controller_created = true;
+	} else {
 		replay_dock_register();
 		legacy_dock_registered = true;
 		obs_log(LOG_INFO, "Using the Qt dock as the compatibility fallback");
@@ -118,6 +122,10 @@ void obs_module_unload(void)
 	}
 
 #ifdef OBS_REPLAY_PRO_UI
+	if (goui_controller_created) {
+		replay_dock_destroy_controller();
+		goui_controller_created = false;
+	}
 	if (legacy_dock_registered) {
 		replay_dock_unregister();
 		legacy_dock_registered = false;
