@@ -29,7 +29,9 @@ buffer start/stop, save/export actions, seeking, and dock-state publication.
 It polls the Go action queue from an OBS tick callback and publishes a compact
 snapshot through the in-process C ABI. The current controller uses a basic
 x264/AAC encoder configuration; full OBS profile encoder parity and frontend
-hotkey mirroring still need to be restored. Playback/preview and clip selection
+hotkey mirroring still need to be restored. The controller is an initial
+Qt-free functional slice, not yet a full replacement for every former dock
+feature. Playback/preview and clip selection
 are not yet exposed in GOUI.
 
 ## Media ownership
