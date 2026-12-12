@@ -23,8 +23,10 @@ fallback. Once the GOUI surface reaches feature parity and the OBS controller
 has been separated from Qt widgets, the fallback and Qt dependency can be
 removed.
 
-In GOUI mode, the visible window now exposes start/stop buffer, save replay,
-and export-all actions. A hidden `ReplayDock` controller is temporarily created
+In GOUI mode, the visible window exposes start/stop buffer, save replay,
+export-all, five-second backward/forward seeking, and return-to-live actions.
+Timeline navigation is dispatched to the OBS controller thread and applied to
+the existing Go dock model; the GOUI process never reads OBS-owned media memory. A hidden `ReplayDock` controller is temporarily created
 without registering a visible Qt dock; it continues to own OBS output creation,
 encoder binding, native replay hotkey bindings, the existing replay model/timer, and export orchestration. It
 polls the Go action queue and publishes a compact dock snapshot to GOUI through
