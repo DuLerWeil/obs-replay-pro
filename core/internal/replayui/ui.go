@@ -64,7 +64,6 @@ func Start() error {
 						ui.HBox(
 							ui.Button("启动 / 停止缓存").OnClick(func() { QueueAction(ActionToggleBuffer) }),
 							ui.Button("保存回放").OnClick(func() { QueueAction(ActionSaveReplay) }),
-							ui.Button("播放 / 暂停").OnClick(func() { QueueAction(ActionTogglePlayback) }),
 							ui.Button("导出全部").OnClick(func() { QueueAction(ActionExportAll) }),
 						).Spacing(8),
 						ui.HBox(
@@ -73,6 +72,7 @@ func Start() error {
 								ui.VBox(
 									ui.Label(dockBufferStatus()),
 									ui.Label(mediaVideoStatus()),
+									ui.Label("预览渲染：GPU 互操作待接入"),
 								).Spacing(10).MainWeight(1),
 							).Spacing(12).MainWeight(3),
 							ui.VBox(
