@@ -29,17 +29,19 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
 
+#ifdef OBS_REPLAY_PRO_UI
+static bool legacy_dock_registered;
+#endif
+
 bool obs_module_load(void)
 {
 	obs_register_output(&obs_replay_pro_output);
 
-#ifdef OBS_REPLAY_PRO_UI
-	replay_dock_register();
-#endif
-
 	obs_log(LOG_INFO, "OBS Replay Pro loaded successfully (version %s)", PLUGIN_VERSION);
+	bool goui_started = false;
 	if (replay_core_available()) {
-		if (replay_core_ui_start()) {
+		goui_started = replay_core_ui_start();
+		if (goui_started) {
 			obs_log(LOG_INFO, "GOUI replay window started inside OBS");
 		} else {
 			obs_log(LOG_WARNING, "GOUI replay window could not be started");
@@ -48,13 +50,24 @@ bool obs_module_load(void)
 	} else {
 		obs_log(LOG_WARNING, "Replay core not found, using the built-in fallback");
 	}
+
+#ifdef OBS_REPLAY_PRO_UI
+	if (!goui_started) {
+		replay_dock_register();
+		legacy_dock_registered = true;
+		obs_log(LOG_INFO, "Using the Qt dock as the compatibility fallback");
+	}
+#endif
 	return true;
 }
 
 void obs_module_unload(void)
 {
 #ifdef OBS_REPLAY_PRO_UI
-	replay_dock_unregister();
+	if (legacy_dock_registered) {
+		replay_dock_unregister();
+		legacy_dock_registered = false;
+	}
 #endif
 	replay_core_ui_stop();
 
