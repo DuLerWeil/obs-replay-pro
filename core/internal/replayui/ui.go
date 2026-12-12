@@ -3,7 +3,6 @@ package replayui
 
 import (
 	"errors"
-	"fmt"
 	"runtime"
 	"sync"
 	"time"
