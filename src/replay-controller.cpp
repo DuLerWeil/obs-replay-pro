@@ -6,6 +6,7 @@
 
 #include <obs-frontend-api.h>
 #include <obs-module.h>
+#include <util/bmem.h>
 #include <util/config-file.h>
 #include <util/platform.h>
 
