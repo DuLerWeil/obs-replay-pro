@@ -2,6 +2,7 @@
 package replayui
 
 import (
+	"errors"
 	"runtime"
 	"sync"
 
@@ -9,11 +10,14 @@ import (
 	"github.com/golang-gui/goui/ui"
 )
 
+var ErrRunConsumed = errors.New("replay GOUI: application event loop has already exited")
+
 var (
 	startOnce sync.Once
 	mu        sync.Mutex
 	app       ui.App
 	startErr  error
+	runStarted bool
 	done      = make(chan struct{})
 )
 
@@ -21,6 +25,9 @@ var (
 // Go core is loaded as an in-process C shared library by the Windows plugin.
 func Start() error {
 	startOnce.Do(func() {
+		mu.Lock()
+		runStarted = true
+		mu.Unlock()
 		ready := make(chan struct{})
 		var readyOnce sync.Once
 		signalReady := func() { readyOnce.Do(func() { close(ready) }) }
@@ -87,6 +94,13 @@ func Start() error {
 	})
 	mu.Lock()
 	defer mu.Unlock()
+	select {
+	case <-done:
+		if startErr == nil {
+			return ErrRunConsumed
+		}
+	default:
+	}
 	return startErr
 }
 
@@ -94,9 +108,13 @@ func Start() error {
 func Stop() {
 	mu.Lock()
 	current := app
+	started := runStarted
 	mu.Unlock()
 	if current != nil {
 		current.Quit()
+	}
+	if started {
+		<-done
 	}
 }
 
