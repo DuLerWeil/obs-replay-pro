@@ -11,7 +11,7 @@ func TestActionQueue(t *testing.T) {
 	if QueueAction(ActionNone) || QueueAction(99) {
 		t.Fatal("invalid action accepted")
 	}
-	if !QueueAction(ActionToggleBuffer) || !QueueAction(ActionSaveReplay) {
+	if !QueueAction(ActionToggleBuffer) || !QueueAction(ActionSaveReplay) || !QueueAction(ActionSeekBackward) || !QueueAction(ActionSeekForward) || !QueueAction(ActionGoLive) {
 		t.Fatal("valid actions were not queued")
 	}
 	if got := TakeAction(); got != ActionToggleBuffer {
@@ -19,6 +19,11 @@ func TestActionQueue(t *testing.T) {
 	}
 	if got := TakeAction(); got != ActionSaveReplay {
 		t.Fatalf("second action = %d, want %d", got, ActionSaveReplay)
+	}
+	for _, want := range []int32{ActionSeekBackward, ActionSeekForward, ActionGoLive} {
+		if got := TakeAction(); got != want {
+			t.Fatalf("queued action = %d, want %d", got, want)
+		}
 	}
 	if got := TakeAction(); got != ActionNone {
 		t.Fatalf("empty queue action = %d, want %d", got, ActionNone)
