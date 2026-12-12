@@ -18,6 +18,15 @@ When the Go core or GOUI startup is unavailable, the existing Qt dock remains
 as a compatibility fallback. Once the GoUI surface reaches feature parity,
 the fallback can be removed and the Qt sources/dependencies retired.
 
+In GOUI mode, the visible window now exposes start/stop buffer, save replay,
+and export-all actions. A hidden `ReplayDock` controller is temporarily created
+without registering a visible Qt dock; it continues to own OBS output creation,
+encoder binding, the existing replay model/timer, and export orchestration. It
+polls the Go action queue and publishes a compact dock snapshot to GOUI through
+the in-process C ABI. This is an intermediate migration seam, not the final
+removal of Qt from the backend. Playback controls remain withheld until the
+preview can be rendered in GOUI.
+
 ## Media ownership
 
 Encoded packets continue to enter the replay cache through the existing
@@ -56,9 +65,10 @@ zero-copy preview implementation.
 - [x] Link GOUI into the Go core shared library.
 - [x] Export GOUI start/stop through the plugin C ABI.
 - [x] Prefer GOUI when the Go core is available; retain Qt as a fallback.
-- [ ] Feed replay/cache/export snapshots into GOUI controls.
+- [x] Feed basic buffer/playback/export snapshots into GOUI controls through the in-process C ABI.
 - [x] Register independent OBS raw audio/video callbacks and expose callback-observed telemetry in GOUI.
 - [ ] Implement lifetime-safe GPU frame sharing for preview (GOUI currently exposes image.Image, so a native texture interop/custom renderer is still required).
-- [ ] Move timeline, clip selection, playback, and export actions to GOUI.
+- [x] Move start/stop buffer, save replay, and export-all actions to GOUI.
+- [ ] Move timeline, clip selection, and playback/preview controls to GOUI.
 - [ ] Remove the Qt compatibility dock after feature parity.
 - [ ] Extend the Go shared-library bridge beyond Windows.
