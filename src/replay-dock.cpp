@@ -1282,16 +1282,16 @@ void ReplayDock::stopPlayback()
 void ReplayDock::onTimer()
 {
 	switch (replay_core_ui_take_action()) {
-	case 1:
+	case REPLAY_UI_ACTION_TOGGLE_BUFFER:
 		toggleBuffer();
 		break;
-	case 2:
+	case REPLAY_UI_ACTION_SAVE_REPLAY:
 		saveReplay();
 		break;
-	case 3:
+	case REPLAY_UI_ACTION_TOGGLE_PLAYBACK:
 		togglePlayback();
 		break;
-	case 4:
+	case REPLAY_UI_ACTION_EXPORT_ALL:
 		exportAll();
 		break;
 	default:
