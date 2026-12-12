@@ -57,4 +57,4 @@ jobs:
         run: go test ./internal/replayui
       - name: Build Go C shared library
         working-directory: core
-        run: go build -buildmode=c-shared -trimpath -o "$env:RUNNER_TEMP\\obs-replay-core.dll" .
+        run: go build -buildmode=c-shared -trimpath -o (Join-Path $env:RUNNER_TEMP "obs-replay-core.dll") .
