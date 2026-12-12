@@ -3,6 +3,7 @@ package replayui
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
 	"sync"
 	"time"
@@ -61,28 +62,35 @@ func Start() error {
 							ui.Label("● 已加载"),
 						).Spacing(12).CrossAlign(layout.CrossCenter),
 						ui.HBox(
+							ui.Button("启动 / 停止缓存").OnClick(func() { QueueAction(ActionToggleBuffer) }),
+							ui.Button("保存回放").OnClick(func() { QueueAction(ActionSaveReplay) }),
+							ui.Button("播放 / 暂停").OnClick(func() { QueueAction(ActionTogglePlayback) }),
+							ui.Button("导出全部").OnClick(func() { QueueAction(ActionExportAll) }),
+						).Spacing(8),
+						ui.HBox(
 							ui.VBox(
 								ui.Label("实时预览"),
 								ui.VBox(
-									ui.Label("等待回放输出启动"),
+									ui.Label(dockBufferStatus()),
 									ui.Label(mediaVideoStatus()),
 								).Spacing(10).MainWeight(1),
 							).Spacing(12).MainWeight(3),
 							ui.VBox(
 								ui.Label("回放缓存"),
-								ui.Label("等待缓存状态"),
+								ui.Label(dockCacheStatus()),
+								ui.Label(dockPlaybackStatus()),
 								ui.Label("音轨"),
 								ui.Label(mediaAudioStatus()),
 							).Spacing(16).MainWeight(1),
 						).Spacing(16).MainWeight(3),
 						ui.VBox(
 							ui.Label("时间轴"),
-							ui.Label("回放区间与片段将在核心状态接入后显示"),
+							ui.Label(dockTimelineStatus()),
 						).Spacing(10).MainWeight(1),
 						ui.HBox(
 							ui.Label("导出"),
 							ui.HBox().MainWeight(1),
-							ui.Label("导出任务状态"),
+							ui.Label(dockExportStatus()),
 						).Spacing(12).CrossAlign(layout.CrossCenter),
 					).Spacing(18).Padding(24))
 				return ui.Root().Windows(window)
@@ -140,4 +148,49 @@ func mediaAudioStatus() string {
 		return "已收到 OBS 原始音频回调（帧数据未复制）"
 	}
 	return "尚未收到 OBS 原始音频回调"
+}
+
+func dockBufferStatus() string {
+	state := currentDockState()
+	if !state.BufferActive {
+		return "回放缓存：未启动"
+	}
+	return fmt.Sprintf("回放缓存：运行中 · %.1f / %.1f 秒", float64(state.BufferEnd-state.BufferStart)/1e6, float64(state.MaxDuration)/1e6)
+}
+
+func dockCacheStatus() string {
+	state := currentDockState()
+	if !state.BufferActive {
+		return "等待缓存启动"
+	}
+	return fmt.Sprintf("已缓存区间：%d 个片段 · %.1f 秒", state.SelectionCount, float64(state.BufferEnd-state.BufferStart)/1e6)
+}
+
+func dockPlaybackStatus() string {
+	if currentDockState().Playing {
+		return "回放：播放中"
+	}
+	return "回放：暂停"
+}
+
+func dockTimelineStatus() string {
+	state := currentDockState()
+	if !state.BufferActive || state.BufferEnd <= state.BufferStart {
+		return "时间轴：等待缓存数据"
+	}
+	return fmt.Sprintf("时间轴：%.2f 秒 — %.2f 秒 · 播放头 %.2f 秒", float64(state.BufferStart)/1e6, float64(state.BufferEnd)/1e6, float64(state.Playhead)/1e6)
+}
+
+func dockExportStatus() string {
+	state := currentDockState()
+	switch state.ExportState {
+	case 1:
+		return "导出：进行中"
+	case 2:
+		return "导出：完成"
+	case 3:
+		return fmt.Sprintf("导出失败（错误码 %d）", state.ExportError)
+	default:
+		return "导出：空闲"
+	}
 }
