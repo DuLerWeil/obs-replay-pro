@@ -60,7 +60,7 @@ func build(app ui.App) ui.RootView {
 				ui.HBox().MainWeight(1),
 				ui.Label("导出任务将在连接后启用"),
 			).Spacing(12).CrossAlign(layout.CrossCenter),
-		).Spacing(18).Paddings(24))
+		).Spacing(18).Padding(24))
 	return ui.Root().Windows(window)
 }
 
