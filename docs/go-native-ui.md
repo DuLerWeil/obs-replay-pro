@@ -13,10 +13,15 @@ thread for the lifetime of `ui.Run`. Calls that update UI state must be
 dispatched with GOUI's `App.Post` / `App.Sync`; OBS encoder, audio, and video
 callbacks must never mutate widgets directly.
 
-The GOUI host is currently enabled by the Windows Go shared-library bridge.
-When the Go core or GOUI startup is unavailable, the existing Qt dock remains
-as a compatibility fallback. Once the GoUI surface reaches feature parity,
-the fallback can be removed and the Qt sources/dependencies retired.
+The GOUI host is currently enabled only for Windows builds that include
+the Qt frontend/controller (ENABLE_FRONTEND_API=ON and ENABLE_QT=ON). The
+Qt-backed controller is still required for OBS output creation, encoder
+binding, timers, and export orchestration. Builds without that controller do
+not start a GOUI window with nonfunctional controls. When the Go core or GOUI
+startup is unavailable, the existing Qt dock remains as a compatibility
+fallback. Once the GOUI surface reaches feature parity and the OBS controller
+has been separated from Qt widgets, the fallback and Qt dependency can be
+removed.
 
 In GOUI mode, the visible window now exposes start/stop buffer, save replay,
 and export-all actions. A hidden `ReplayDock` controller is temporarily created
