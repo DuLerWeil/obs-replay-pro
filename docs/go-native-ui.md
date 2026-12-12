@@ -51,8 +51,8 @@ zero-copy preview implementation.
 - [x] Export GOUI start/stop through the plugin C ABI.
 - [x] Prefer GOUI when the Go core is available; retain Qt as a fallback.
 - [ ] Feed replay/cache/export snapshots into GOUI controls.
-- [ ] Register independent OBS raw audio/video callbacks.
-- [ ] Implement lifetime-safe GPU frame sharing for preview.
+- [x] Register independent OBS raw audio/video callbacks and expose callback activity in GOUI.
+- [ ] Implement lifetime-safe GPU frame sharing for preview (GOUI currently exposes image.Image, so a native texture interop/custom renderer is still required).
 - [ ] Move timeline, clip selection, playback, and export actions to GOUI.
 - [ ] Remove the Qt compatibility dock after feature parity.
 - [ ] Extend the Go shared-library bridge beyond Windows.
