@@ -3,8 +3,10 @@ package replayui
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/golang-gui/goui/layout"
 	"github.com/golang-gui/goui/ui"
@@ -18,6 +20,7 @@ var (
 	app       ui.App
 	startErr  error
 	runStarted bool
+	tickOnce sync.Once
 	done      = make(chan struct{})
 )
 
@@ -39,6 +42,9 @@ func Start() error {
 				mu.Lock()
 				app = a
 				mu.Unlock()
+				tickOnce.Do(func() {
+					a.TickFunc(250*time.Millisecond, func() { a.RequestUpdate() })
+				})
 				signalReady()
 
 				window := ui.Window("obs-replay-pro").
@@ -60,14 +66,14 @@ func Start() error {
 								ui.Label("实时预览"),
 								ui.VBox(
 									ui.Label("等待回放输出启动"),
-									ui.Label("等待 OBS 原始视频帧接入"),
+									ui.Label(mediaVideoStatus()),
 								).Spacing(10).MainWeight(1),
 							).Spacing(12).MainWeight(3),
 							ui.VBox(
 								ui.Label("回放缓存"),
 								ui.Label("等待缓存状态"),
 								ui.Label("音轨"),
-								ui.Label("由 OBS 当前录制配置决定"),
+								ui.Label(mediaAudioStatus()),
 							).Spacing(16).MainWeight(1),
 						).Spacing(16).MainWeight(3),
 						ui.VBox(
@@ -120,3 +126,19 @@ func Stop() {
 
 // Done is closed after the GOUI event loop has returned.
 func Done() <-chan struct{} { return done }
+
+func mediaVideoStatus() string {
+	video, _ := mediaState()
+	if video {
+		return "OBS 原始视频回调：活动中（帧数据未复制）"
+	}
+	return "OBS 原始视频回调：等待帧"
+}
+
+func mediaAudioStatus() string {
+	_, audio := mediaState()
+	if audio {
+		return "OBS 原始音频回调：活动中（帧数据未复制）"
+	}
+	return "OBS 原始音频回调：等待帧"
+}
