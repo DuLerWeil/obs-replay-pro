@@ -22,18 +22,10 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "core-bridge.h"
 #include "replay-output.h"
-
-#ifdef OBS_REPLAY_PRO_UI
-#include "replay-dock.h"
-#endif
+#include "replay-controller.h"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
-
-#ifdef OBS_REPLAY_PRO_UI
-static bool legacy_dock_registered;
-static bool goui_controller_created;
-#endif
 
 static volatile bool raw_video_seen;
 static volatile bool raw_audio_seen;
@@ -75,31 +67,17 @@ bool obs_module_load(void)
 	bool goui_started = false;
 	if (replay_core_available()) {
 		obs_log(LOG_INFO, "Replay core %s loaded", replay_core_version());
-#ifdef OBS_REPLAY_PRO_UI
-		/* The in-process GOUI host currently relies on the Qt-backed OBS
-		 * controller for output/encoder orchestration. Do not show a GOUI
-		 * window with inert controls in builds that omit that controller. */
 		goui_started = replay_core_ui_start();
-		if (goui_started) {
-			replay_dock_create_controller();
-			goui_controller_created = true;
-			obs_log(LOG_INFO, "GOUI replay window started inside OBS");
+		if (goui_started && replay_controller_start()) {
+			obs_log(LOG_INFO, "Qt-free OBS controller and in-process GOUI started");
 		} else {
-			obs_log(LOG_WARNING, "GOUI replay window could not be started");
-			replay_dock_register();
-			legacy_dock_registered = true;
-			obs_log(LOG_INFO, "Using the Qt dock as the compatibility fallback");
+			if (goui_started)
+				replay_core_ui_stop();
+			goui_started = false;
+			obs_log(LOG_ERROR, "GOUI or Qt-free OBS controller failed to start");
 		}
-#else
-		obs_log(LOG_INFO, "GOUI host disabled because the Qt OBS controller is not built");
-#endif
 	} else {
-		obs_log(LOG_WARNING, "Replay core not found, using the built-in fallback");
-#ifdef OBS_REPLAY_PRO_UI
-		replay_dock_register();
-		legacy_dock_registered = true;
-		obs_log(LOG_INFO, "Using the Qt dock as the compatibility fallback");
-#endif
+		obs_log(LOG_WARNING, "Replay core unavailable; GOUI replay controls are disabled");
 	}
 
 	if (goui_started) {
@@ -127,16 +105,7 @@ void obs_module_unload(void)
 		raw_callbacks_registered = false;
 	}
 
-#ifdef OBS_REPLAY_PRO_UI
-	if (goui_controller_created) {
-		replay_dock_destroy_controller();
-		goui_controller_created = false;
-	}
-	if (legacy_dock_registered) {
-		replay_dock_unregister();
-		legacy_dock_registered = false;
-	}
-#endif
+	replay_controller_stop();
 	replay_core_ui_stop();
 
 	obs_log(LOG_INFO, "OBS Replay Pro unloaded");
