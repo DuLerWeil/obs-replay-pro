@@ -8,7 +8,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/finders")
 project(${_name} VERSION ${_version})
 
 option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
-option(ENABLE_QT "Build the legacy Qt dock (not required by the GOUI plugin)" OFF)
+
 
 include(compilerconfig)
 include(defaults)
@@ -27,24 +27,11 @@ if(TARGET OBS::w32-pthreads)
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::w32-pthreads)
 endif()
 
-if(ENABLE_FRONTEND_API)
-  find_package(obs-frontend-api REQUIRED)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::obs-frontend-api)
+if(NOT ENABLE_FRONTEND_API)
+  message(FATAL_ERROR "OBS Replay Pro requires obs-frontend-api for its in-process GOUI controller")
 endif()
-
-if(ENABLE_FRONTEND_API AND ENABLE_QT)
-  find_package(Qt6 COMPONENTS Widgets Core REQUIRED)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::Core Qt6::Widgets)
-  target_compile_options(
-    ${CMAKE_PROJECT_NAME}
-    PRIVATE $<$<C_COMPILER_ID:Clang,AppleClang>:-Wno-quoted-include-in-framework-header -Wno-comma>
-  )
-  set_target_properties(
-    ${CMAKE_PROJECT_NAME}
-    PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON
-  )
-  target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE OBS_REPLAY_PRO_UI)
-endif()
+find_package(obs-frontend-api REQUIRED)
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::obs-frontend-api)
 
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE src)
 
@@ -65,18 +52,6 @@ target_sources(
     src/replay-output.c
     src/replay-output.h
 )
-
-if(ENABLE_FRONTEND_API AND ENABLE_QT)
-  target_sources(
-    ${CMAKE_PROJECT_NAME}
-    PRIVATE
-      src/replay-dock.cpp
-      src/replay-dock.h
-      src/replay-timeline.cpp
-      src/replay-timeline.hpp
-      res/replay-icons.qrc
-  )
-endif()
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 
