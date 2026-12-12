@@ -197,9 +197,9 @@ func Stop() {
 // Done is closed after the Fyne event loop has returned.
 func Done() <-chan struct{} { return done }
 
-// armWatchdog dumps every goroutine once if the event loop stops making
-// progress, so a stall inside the embedded driver can be diagnosed from a
-// single run.
+// armWatchdog dumps every goroutine once when the event loop never manages to
+// apply a refresh, so a stall inside the embedded driver can be diagnosed from
+// a single run.
 func armWatchdog() {
 	go func() {
 		select {
@@ -208,9 +208,13 @@ func armWatchdog() {
 		case <-time.After(10 * time.Second):
 		}
 
+		if refreshCount.Load() > 0 {
+			return
+		}
+
 		buf := make([]byte, 4<<20)
 		n := runtime.Stack(buf, true)
-		trace("watchdog: %d refreshes applied, goroutine dump follows\n%s", refreshCount.Load(), buf[:n])
+		trace("watchdog: event loop never refreshed, goroutine dump follows\n%s", buf[:n])
 	}()
 }
 
@@ -299,10 +303,8 @@ func refresh(refs *uiRefs) {
 		}
 	}()
 
-	trace("refresh: poll")
 	state := currentDockState()
 	video, audio := mediaState()
-	trace("refresh: polled")
 
 	refs.buffer.SetText(bufferStatusText(state))
 	refs.cache.SetText(cacheStatusText(state))
@@ -311,7 +313,6 @@ func refresh(refs *uiRefs) {
 	refs.export.SetText(exportStatusText(state))
 	refs.timeline.SetState(state)
 	refreshCount.Add(1)
-	trace("refresh: applied")
 }
 
 func bufferStatusText(state DockSnapshot) string {
