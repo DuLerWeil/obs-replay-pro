@@ -1294,6 +1294,21 @@ void ReplayDock::onTimer()
 	case REPLAY_UI_ACTION_EXPORT_ALL:
 		exportAll();
 		break;
+	case REPLAY_UI_ACTION_SEEK_BACKWARD: {
+		const replay_core_dock_state state = dockSnapshot();
+		if (state.buffer_active)
+			seekTo(std::max<int64_t>(state.buffer_start, state.playhead - 5000000));
+		break;
+	}
+	case REPLAY_UI_ACTION_SEEK_FORWARD: {
+		const replay_core_dock_state state = dockSnapshot();
+		if (state.buffer_active)
+			seekTo(std::min<int64_t>(state.buffer_end, state.playhead + 5000000));
+		break;
+	}
+	case REPLAY_UI_ACTION_GO_LIVE:
+		goLive();
+		break;
 	default:
 		break;
 	}
