@@ -17,6 +17,7 @@ on:
       - "src/core-bridge.*"
       - "src/plugin-main.c"
       - "CMakeLists.txt"
+      - "docs/go-native-ui.md"
       - ".github/workflows/go-migration.yml"
 
 permissions:
