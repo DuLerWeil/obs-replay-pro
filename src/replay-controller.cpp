@@ -190,13 +190,26 @@ void exportAll(ReplayController *controller)
 	replay_core_dock_snapshot(controller->dock, &state);
 	if (state.buffer_end <= state.buffer_start)
 		return;
+
+	// The output's multi-range proc is the supported path for exporting the
+	// whole window. A single-selection export proc has different semantics.
+	int64_t ranges[2] = {state.buffer_start, state.buffer_end};
 	uint8_t storage[512];
 	calldata_t cd;
 	calldata_init_fixed(&cd, storage, sizeof(storage));
-	calldata_set_int(&cd, "start_usec", state.buffer_start);
-	calldata_set_int(&cd, "end_usec", state.buffer_end);
-	proc_handler_call(obs_output_get_proc_handler(controller->output), REPLAY_PROC_EXPORT_SELECTION, &cd);
+	calldata_set_int(&cd, "count", 1);
+	calldata_set_ptr(&cd, "ranges", ranges);
+	calldata_set_int(&cd, "mode", REPLAY_EXPORT_MODE_SEPARATE);
+	proc_handler_call(obs_output_get_proc_handler(controller->output), REPLAY_PROC_EXPORT_SELECTIONS, &cd);
+	const int result = (int)calldata_int(&cd, "result");
 	calldata_free(&cd);
+	if (result != REPLAY_EXPORT_ERR_NONE) {
+		blog(LOG_WARNING, "[obs-replay-pro] full-buffer export rejected: %d", result);
+		return;
+	}
+	replay_core_dock_effects effects = {};
+	replay_core_dock_apply_export_status(controller->dock, REPLAY_EXPORT_RUNNING,
+					      REPLAY_EXPORT_ERR_NONE, &effects);
 }
 
 void seekTo(ReplayController *controller, int64_t usec)
