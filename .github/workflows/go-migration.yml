@@ -55,3 +55,6 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: go test ./internal/replayui
+      - name: Build Go C shared library
+        working-directory: core
+        run: go build -buildmode=c-shared -trimpath -o "$env:RUNNER_TEMP\\obs-replay-core.dll" .
