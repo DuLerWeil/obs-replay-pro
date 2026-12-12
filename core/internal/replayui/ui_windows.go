@@ -21,7 +21,19 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	_ "unsafe"
 )
+
+// Fyne stores the goroutine that runs its package initialisation as the only
+// one allowed to own the event loop. A c-shared library never runs main
+// (runtime/proc.go skips main_main when isarchive or islibrary is set), so that
+// goroutine is gone before any plugin code runs and Fyne would refuse to create
+// a window. Relabelling the locked UI goroutine is the only way to host the
+// event loop inside the OBS process.
+//
+//go:linkname asyncSetMainGoroutine fyne.io/fyne/v2/internal/async.SetMainGoroutine
+func asyncSetMainGoroutine()
 
 var (
 	startOnce  sync.Once
@@ -76,7 +88,8 @@ func Start() error {
 			trace("ui: goroutine start")
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
-			trace("ui: thread locked")
+			asyncSetMainGoroutine()
+			trace("ui: thread locked and claimed as fyne main goroutine")
 
 			a := app.NewWithID("com.obsreplaypro.plugin")
 			trace("ui: app created")
