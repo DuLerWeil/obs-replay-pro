@@ -39,6 +39,11 @@ bool obs_module_load(void)
 
 	obs_log(LOG_INFO, "OBS Replay Pro loaded successfully (version %s)", PLUGIN_VERSION);
 	if (replay_core_available()) {
+		if (replay_core_ui_start()) {
+			obs_log(LOG_INFO, "GOUI replay window started inside OBS");
+		} else {
+			obs_log(LOG_WARNING, "GOUI replay window could not be started");
+		}
 		obs_log(LOG_INFO, "Replay core %s loaded", replay_core_version());
 	} else {
 		obs_log(LOG_WARNING, "Replay core not found, using the built-in fallback");
@@ -50,6 +55,7 @@ void obs_module_unload(void)
 {
 #ifdef OBS_REPLAY_PRO_UI
 	replay_dock_unregister();
+	replay_core_ui_stop();
 #endif
 
 	obs_log(LOG_INFO, "OBS Replay Pro unloaded");
