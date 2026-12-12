@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -45,7 +47,27 @@ var (
 
 	traceOnce sync.Once
 	traceFile *os.File
+
+	refreshCount atomic.Int64
+
+	crashOnce sync.Once
 )
+
+// captureCrash mirrors unhandled panics and fatal runtime errors into a file.
+// The plug-in runs inside a windowed OBS process that gives it no usable
+// standard error stream, so an aborting goroutine would otherwise leave no
+// evidence behind.
+func captureCrash() {
+	crashOnce.Do(func() {
+		path := filepath.Join(os.TempDir(), "obs-replay-fyne-crash.log")
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return
+		}
+		debug.SetTraceback("all")
+		_ = debug.SetCrashOutput(f, debug.CrashOptions{})
+	})
+}
 
 // trace appends one unbuffered line per UI start-up step. A hung Windows
 // OpenGL window cannot report through the OBS log, so the sequence is written
@@ -66,6 +88,8 @@ func trace(format string, args ...any) {
 // Start launches the Fyne event loop on a dedicated, OS-thread-locked UI thread.
 // The Go core is loaded as an in-process C shared library by the Windows plugin.
 func Start() error {
+	captureCrash()
+
 	var startErr error
 	startOnce.Do(func() {
 		stateMu.Lock()
@@ -111,8 +135,13 @@ func Start() error {
 			go refreshLoop(refs)
 			signalReady()
 			trace("ui: ready signaled")
+			armWatchdog()
 
-			window.ShowAndRun()
+			trace("ui: showing window")
+			window.Show()
+			trace("ui: window shown")
+			trace("ui: entering event loop")
+			a.Run()
 			trace("ui: event loop returned")
 
 			stateMu.Lock()
@@ -167,6 +196,23 @@ func Stop() {
 
 // Done is closed after the Fyne event loop has returned.
 func Done() <-chan struct{} { return done }
+
+// armWatchdog dumps every goroutine once if the event loop stops making
+// progress, so a stall inside the embedded driver can be diagnosed from a
+// single run.
+func armWatchdog() {
+	go func() {
+		select {
+		case <-done:
+			return
+		case <-time.After(10 * time.Second):
+		}
+
+		buf := make([]byte, 4<<20)
+		n := runtime.Stack(buf, true)
+		trace("watchdog: %d refreshes applied, goroutine dump follows\n%s", refreshCount.Load(), buf[:n])
+	}()
+}
 
 func refreshLoop(refs *uiRefs) {
 	ticker := time.NewTicker(250 * time.Millisecond)
@@ -247,8 +293,16 @@ func buildContent(refs *uiRefs) fyne.CanvasObject {
 }
 
 func refresh(refs *uiRefs) {
+	defer func() {
+		if r := recover(); r != nil {
+			trace("refresh: panic %v", r)
+		}
+	}()
+
+	trace("refresh: poll")
 	state := currentDockState()
 	video, audio := mediaState()
+	trace("refresh: polled")
 
 	refs.buffer.SetText(bufferStatusText(state))
 	refs.cache.SetText(cacheStatusText(state))
@@ -256,6 +310,8 @@ func refresh(refs *uiRefs) {
 	refs.media.SetText(mediaStatusText(video, audio))
 	refs.export.SetText(exportStatusText(state))
 	refs.timeline.SetState(state)
+	refreshCount.Add(1)
+	trace("refresh: applied")
 }
 
 func bufferStatusText(state DockSnapshot) string {
