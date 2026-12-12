@@ -78,6 +78,7 @@ const char *replay_core_version(void);
 /* Starts/stops the in-process GOUI window when the Go core is available. */
 bool replay_core_ui_start(void);
 void replay_core_ui_stop(void);
+void replay_core_ui_update_media_state(bool video_active, bool audio_active);
 
 /* Returns the ffmpeg-mux arguments (argv[0] excluded) as a NUL separated,
  * NUL terminated buffer and stores its length in *len. NULL on failure. */
