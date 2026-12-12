@@ -75,7 +75,7 @@ bool replay_core_available(void);
 /* Version string of the loaded core, or an empty string when unavailable. */
 const char *replay_core_version(void);
 
-/* Starts/stops the in-process GOUI window when the Go core is available. */
+/* Starts/stops the in-process Fyne window when the Go core is available. */
 bool replay_core_ui_start(void);
 void replay_core_ui_stop(void);
 void replay_core_ui_update_media_state(bool video_active, bool audio_active);

@@ -40,7 +40,7 @@ enum replay_export_state {
 	REPLAY_EXPORT_FAILED = 3,
 };
 
-/* Actions queued by GOUI and consumed on the OBS controller thread. */
+/* Actions queued by the Fyne UI and consumed on the OBS controller thread. */
 enum replay_ui_action {
 	REPLAY_UI_ACTION_NONE = 0,
 	REPLAY_UI_ACTION_TOGGLE_BUFFER = 1,

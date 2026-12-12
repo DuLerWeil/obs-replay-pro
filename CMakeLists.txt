@@ -50,7 +50,7 @@ target_sources(
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 
-# The Go core (including the in-process GOUI host) is built as a C shared
+# The Go core (including the in-process Fyne host) is built as a C shared
 # library and loaded by the plugin through src/core-bridge.c. The UI runs in
 # the OBS process; no desktop executable or IPC transport is used. The current
 # Go shared-library integration is enabled on Windows only.
@@ -104,5 +104,5 @@ if(WIN32 AND ENABLE_GO_CORE)
   add_dependencies(${CMAKE_PROJECT_NAME} obs-replay-core)
   install(FILES "${go_core_output}" DESTINATION "${CMAKE_PROJECT_NAME}/bin/64bit")
 else()
-  message(STATUS "Go replay core disabled: GOUI and its replay controller will not be started")
+  message(STATUS "Go replay core disabled: Fyne and its replay controller will not be started")
 endif()

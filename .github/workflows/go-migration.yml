@@ -50,8 +50,8 @@ jobs:
         working-directory: core
         run: go test ./...
 
-  goui-windows:
-    name: GOUI Windows package build
+  fyne-windows:
+    name: Fyne Windows package build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -59,20 +59,18 @@ jobs:
         with:
           go-version: "1.25.x"
           cache-dependency-path: core/go.mod
-      - name: Resolve and lock GoUI dependencies
+      - name: Resolve and lock Go dependencies
         working-directory: core
         run: go mod tidy
-      - name: Compile in-process GOUI host
+      - name: Compile in-process Fyne host
         working-directory: core
-        env:
-          CGO_ENABLED: "0"
         run: go test ./internal/replayui
       - name: Build Go C shared library
         working-directory: core
         run: go build -buildmode=c-shared -trimpath -o (Join-Path $env:RUNNER_TEMP "obs-replay-core.dll") .
 
   plugin-windows-build:
-    name: OBS plugin + embedded GOUI build
+    name: OBS plugin + embedded Fyne build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

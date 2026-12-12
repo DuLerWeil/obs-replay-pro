@@ -64,23 +64,23 @@ bool obs_module_load(void)
 	obs_register_output(&obs_replay_pro_output);
 
 	obs_log(LOG_INFO, "OBS Replay Pro loaded successfully (version %s)", PLUGIN_VERSION);
-	bool goui_started = false;
+	bool ui_started = false;
 	if (replay_core_available()) {
 		obs_log(LOG_INFO, "Replay core %s loaded", replay_core_version());
-		goui_started = replay_core_ui_start();
-		if (goui_started && replay_controller_start()) {
-			obs_log(LOG_INFO, "Qt-free OBS controller and in-process GOUI started");
+		ui_started = replay_core_ui_start();
+		if (ui_started && replay_controller_start()) {
+			obs_log(LOG_INFO, "Qt-free OBS controller and in-process Fyne UI started");
 		} else {
-			if (goui_started)
+			if (ui_started)
 				replay_core_ui_stop();
-			goui_started = false;
-			obs_log(LOG_ERROR, "GOUI or Qt-free OBS controller failed to start");
+			ui_started = false;
+			obs_log(LOG_ERROR, "Fyne UI or Qt-free OBS controller failed to start");
 		}
 	} else {
-		obs_log(LOG_WARNING, "Replay core unavailable; GOUI replay controls are disabled");
+		obs_log(LOG_WARNING, "Replay core unavailable; Fyne replay controls are disabled");
 	}
 
-	if (goui_started) {
+	if (ui_started) {
 		/* Raw callbacks are independent of the encoded replay output. They
 		 * only observe callback presence; OBS-owned buffers are never retained. */
 		os_atomic_set_bool(&raw_video_seen, false);
