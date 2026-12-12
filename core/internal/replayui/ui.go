@@ -53,7 +53,7 @@ func Start() error {
 								ui.Label("实时预览"),
 								ui.VBox(
 									ui.Label("等待回放输出启动"),
-									ui.Label("预览帧将由 OBS 原始视频回调提供"),
+									ui.Label("等待 OBS 原始视频帧接入"),
 								).Spacing(10).MainWeight(1),
 							).Spacing(12).MainWeight(3),
 							ui.VBox(
