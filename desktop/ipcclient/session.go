@@ -45,7 +45,8 @@ func (s *Session) Handshake(clientName string) error {
 	payload := struct {
 		Client string `json:"client"`
 	}{Client: clientName}
-	if err := s.Send(ipc.TypeHello, payload); err != nil {
+	helloID, err := s.send(ipc.TypeHello, payload)
+	if err != nil {
 		return err
 	}
 	message, err := ipc.ReadMessage(s.stream)
@@ -57,6 +58,9 @@ func (s *Session) Handshake(clientName string) error {
 	}
 	if message.Type != ipc.TypeHelloAck {
 		return fmt.Errorf("%w: expected hello_ack, got %q", ErrHandshakeRejected, message.Type)
+	}
+	if message.ID != helloID {
+		return fmt.Errorf("%w: response ID %d does not match request ID %d", ErrHandshakeRejected, message.ID, helloID)
 	}
 	var ack struct {
 		Accepted bool   `json:"accepted"`
@@ -76,14 +80,22 @@ func (s *Session) Handshake(clientName string) error {
 
 // Send writes one command or control message and returns its correlation ID.
 func (s *Session) Send(typ ipc.Type, payload any) error {
+	_, err := s.send(typ, payload)
+	return err
+}
+
+func (s *Session) send(typ ipc.Type, payload any) (uint64, error) {
 	id := s.nextID.Add(1)
 	message, err := ipc.NewMessage(id, typ, payload)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	<-s.writeMu
 	defer func() { s.writeMu <- struct{}{} }()
-	return ipc.WriteMessage(s.stream, message)
+	if err := ipc.WriteMessage(s.stream, message); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // Receive reads and validates the next message from OBS.
