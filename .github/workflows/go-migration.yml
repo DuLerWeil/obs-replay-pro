@@ -43,7 +43,7 @@ jobs:
         with:
           go-version: "1.25.x"
           cache-dependency-path: core/go.mod
-      - name: Resolve and lock GoUI dependencies
+      - name: Resolve and lock Go dependencies
         working-directory: core
         run: go mod tidy
       - name: Test core packages
@@ -79,8 +79,14 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.25.x"
-      - name: Build OBS plugin and GoUI shared library
+      - name: Build OBS plugin and embedded Fyne shared library
         uses: ./.github/actions/build-plugin
         with:
           target: x64
           config: RelWithDebInfo
+      - name: Upload loadable plugin build
+        uses: actions/upload-artifact@v4
+        with:
+          name: obs-replay-pro-windows-x64
+          if-no-files-found: error
+          path: ${{ github.workspace }}/release/RelWithDebInfo/obs-replay-pro/**
