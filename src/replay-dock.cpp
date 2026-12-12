@@ -406,6 +406,7 @@ public:
 	bool isBufferActive() const { return output_ && obs_output_active(output_); }
 	void startBuffer();
 	void stopBuffer();
+	void saveReplay();
 
 protected:
 	bool eventFilter(QObject *watched, QEvent *event) override;
@@ -1104,6 +1105,18 @@ void ReplayDock::stopBuffer()
 	refreshBufferState();
 }
 
+void ReplayDock::saveReplay()
+{
+	if (!output_ || !obs_output_active(output_))
+		return;
+
+	uint8_t stack[512];
+	calldata_t cd;
+	calldata_init_fixed(&cd, stack, sizeof(stack));
+	proc_handler_call(obs_output_get_proc_handler(output_), REPLAY_PROC_SAVE, &cd);
+	calldata_free(&cd);
+}
+
 void ReplayDock::syncMaxTime()
 {
 	/* The maximum cache time is fully owned by the native replay buffer
@@ -1268,6 +1281,23 @@ void ReplayDock::stopPlayback()
 
 void ReplayDock::onTimer()
 {
+	switch (replay_core_ui_take_action()) {
+	case 1:
+		toggleBuffer();
+		break;
+	case 2:
+		saveReplay();
+		break;
+	case 3:
+		togglePlayback();
+		break;
+	case 4:
+		exportAll();
+		break;
+	default:
+		break;
+	}
+
 	refreshBufferState();
 	pollExportStatus();
 
@@ -1285,6 +1315,11 @@ void ReplayDock::onTimer()
 	}
 
 	updateControls();
+
+	const replay_core_dock_state state = dockSnapshot();
+	replay_core_ui_update_dock_state(state.buffer_active, state.buffer_start, state.buffer_end,
+					 state.max_duration_usec, state.playhead, state.playing,
+					 state.export_state, state.export_error, state.selection_count);
 
 	/* The native replay buffer hotkey may be rebound and its buffer duration
 	 * changed at any time; refresh both every couple of seconds. */
@@ -1777,6 +1812,7 @@ void ReplayDock::showExportError(int error)
 namespace {
 
 ReplayDock *g_dock = nullptr;
+bool g_controller_only = false;
 obs_hotkey_id g_startHotkey = OBS_INVALID_HOTKEY_ID;
 obs_hotkey_id g_stopHotkey = OBS_INVALID_HOTKEY_ID;
 std::string g_nativeHotkeySignature;
@@ -1913,6 +1949,7 @@ void replay_dock_register(void)
 		return;
 
 	g_dock = new ReplayDock();
+	g_controller_only = false;
 	const char *title = obs_module_text("ReplayPro.DockTitle");
 	if (obs_frontend_add_dock_by_id(kDockId, title, g_dock)) {
 		g_startHotkey = obs_hotkey_register_frontend("obs-replay-pro.StartBuffer",
@@ -1948,4 +1985,23 @@ void replay_dock_unregister(void)
 	 * deletes both the QDockWidget and this widget. */
 	obs_frontend_remove_dock(kDockId);
 	g_dock = nullptr;
+}
+
+void replay_dock_create_controller(void)
+{
+	if (g_dock)
+		return;
+
+	g_dock = new ReplayDock();
+	g_controller_only = true;
+}
+
+void replay_dock_destroy_controller(void)
+{
+	if (!g_dock || !g_controller_only)
+		return;
+
+	delete g_dock;
+	g_dock = nullptr;
+	g_controller_only = false;
 }
