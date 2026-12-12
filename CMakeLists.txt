@@ -104,6 +104,7 @@ if(WIN32 AND ENABLE_GO_CORE)
 
   add_custom_command(
     OUTPUT "${go_core_output}"
+    COMMAND "${GO_EXECUTABLE}" mod tidy
     COMMAND
       ${CMAKE_COMMAND} -E env CGO_ENABLED=1 "${GO_EXECUTABLE}" build
       -buildmode=c-shared -trimpath -o "${go_core_output}" .
