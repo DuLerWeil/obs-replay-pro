@@ -93,188 +93,26 @@ replay_core_plan_packets(const struct replay_core_packet_meta *packets, size_t c
 /* Releases the result of replay_core_plan_packets(). */
 void replay_core_free_prepared(const struct replay_core_prepared_packet *prepared);
 
-/* --------------------------------------------------------------- timeline */
+/* ------------------------------------------------------------------ panel */
 
-/* One clip on the timeline, in the cache's microsecond clock. */
-struct replay_core_timeline_selection {
-	int64_t start_usec;
-	int64_t end_usec;
-};
+/* One request from the panel thread into libobs; see src/replay-host.h for the
+ * op list and the structs each op expects. */
+typedef int32_t (*replay_core_host_call)(int32_t op, const void *in, void *out);
 
-/* Paint-side state. The Qt widget mirrors this after every call so its own
- * geometry helpers and ruler keep working on plain members. */
-struct replay_core_timeline_state {
-	int64_t range_start;
-	int64_t range_end;
-	int64_t playhead;
-	int64_t max_duration;
-	int64_t zoom_span;
-	int64_t axis_end;
-	int32_t highlighted;
-	int32_t hover;
-	int32_t selection_follows_live;
-	int32_t selection_count;
-};
+/* True when the loaded core can host the panel window. */
+bool replay_core_ui_available(void);
 
-/* What a call changed. The shell turns the flags into signals, repaints and
- * cursor updates. cursor is -1 when it should stay as it is. */
-struct replay_core_timeline_effects {
-	int32_t changed;
-	int32_t playhead_changed;
-	int32_t selections_changed;
-	int32_t go_live;
-	int32_t marker_clicked;
-	int32_t cursor;
-};
+/* Hands the panel its dispatch entry point and starts it. The panel keeps the
+ * pointer, so it must stay valid until replay_core_ui_shutdown(). Returns false
+ * when the core is unavailable. */
+bool replay_core_ui_start(replay_core_host_call call);
 
-/* One Qt input event. width is the widget width, axis_y the axis line; both
- * depend on the font metrics and therefore stay on the Qt side. */
-struct replay_core_timeline_event {
-	int32_t x;
-	int32_t y;
-	int32_t width;
-	int32_t axis_y;
-	int32_t button;
-	int32_t buttons;
-	int32_t modifiers;
-	int64_t now_ms;
-	int32_t double_click_ms;
-	int32_t drag_distance;
-};
+/* Shows the panel window, creating it on first use. Safe to call from the
+ * frontend thread. */
+void replay_core_ui_toggle(void);
 
-/* Creates a model, or NULL when the core is unavailable. */
-void *replay_core_timeline_create(void);
-void replay_core_timeline_destroy(void *timeline);
-
-void replay_core_timeline_snapshot(const void *timeline, struct replay_core_timeline_state *out);
-/* Copies at most capacity clips and returns the total clip count. */
-int32_t replay_core_timeline_selections(const void *timeline, struct replay_core_timeline_selection *out,
-					int32_t capacity);
-
-void replay_core_timeline_set_range(void *timeline, int64_t start_usec, int64_t end_usec, int64_t now_ms,
-				    struct replay_core_timeline_effects *out);
-void replay_core_timeline_set_playhead(void *timeline, int64_t usec, struct replay_core_timeline_effects *out);
-void replay_core_timeline_set_max_duration(void *timeline, int64_t usec,
-					   struct replay_core_timeline_effects *out);
-void replay_core_timeline_reset_zoom(void *timeline, struct replay_core_timeline_effects *out);
-void replay_core_timeline_set_selections(void *timeline, const struct replay_core_timeline_selection *selections,
-					 int32_t count, struct replay_core_timeline_effects *out);
-void replay_core_timeline_remove_selection(void *timeline, int32_t index, struct replay_core_timeline_effects *out);
-void replay_core_timeline_clear_selections(void *timeline, struct replay_core_timeline_effects *out);
-void replay_core_timeline_set_highlighted(void *timeline, int32_t index, struct replay_core_timeline_effects *out);
-void replay_core_timeline_move_selection_endpoint(void *timeline, int64_t usec,
-						  struct replay_core_timeline_effects *out);
-
-void replay_core_timeline_mouse_press(void *timeline, const struct replay_core_timeline_event *event,
-				      struct replay_core_timeline_effects *out);
-void replay_core_timeline_mouse_move(void *timeline, const struct replay_core_timeline_event *event,
-				     struct replay_core_timeline_effects *out);
-void replay_core_timeline_mouse_release(void *timeline, const struct replay_core_timeline_event *event,
-					struct replay_core_timeline_effects *out);
-void replay_core_timeline_mouse_double_click(void *timeline, const struct replay_core_timeline_event *event,
-					     struct replay_core_timeline_effects *out);
-void replay_core_timeline_wheel(void *timeline, int32_t delta, int32_t x, int32_t width,
-				struct replay_core_timeline_effects *out);
-void replay_core_timeline_leave(void *timeline, struct replay_core_timeline_effects *out);
-
-/* ------------------------------------------------------------------- dock */
-
-/* Paint-side state of the replay dock. The Qt shell enables its controls and
- * mirrors the timeline from this. */
-struct replay_core_dock_state {
-	int64_t buffer_start;
-	int64_t buffer_end;
-	int64_t max_duration_usec;
-	int64_t playhead;
-	int32_t buffer_active;
-	int32_t follow_live;
-	int32_t playing;
-	int32_t preview_pending;
-	/* REPLAY_EXPORT_* of src/replay-interface.h. */
-	int32_t export_state;
-	int32_t export_error;
-	int32_t selection_count;
-	int32_t can_play;
-	int32_t can_seek_keyframe;
-	int32_t can_export_separate;
-	int32_t can_export_merge;
-	int32_t can_export_all;
-	int32_t can_clear;
-};
-
-/* What one dock call changed. Flags turn into libobs procedure calls, timer
- * changes, timeline mirrors and paints. */
-struct replay_core_dock_effects {
-	int32_t changed;
-	int32_t range_changed;
-	int32_t playhead_changed;
-	int32_t max_duration_changed;
-	int32_t reset_zoom;
-	int32_t clear_preview;
-	int32_t stop_player;
-	int32_t play_request;
-	int32_t frame_due;
-	int32_t status_cleared;
-	int32_t status_changed;
-	int32_t preview_request;
-	/* 0 keeps the current timer interval. */
-	int32_t playback_interval_ms;
-	int64_t range_start;
-	int64_t range_end;
-	int64_t playhead_usec;
-	int64_t max_duration_usec;
-	int64_t play_start_usec;
-	int64_t preview_usec;
-	uint64_t preview_request_id;
-};
-
-/* One entry of the selections list, offset to the start of the buffer. */
-struct replay_core_dock_row {
-	int64_t start_usec;
-	int64_t end_usec;
-	int64_t span_usec;
-	int32_t index;
-	int32_t reserved;
-};
-
-/* One export range, in the cache's microsecond clock. */
-struct replay_core_dock_range {
-	int64_t start_usec;
-	int64_t end_usec;
-};
-
-/* Creates the dock state on top of the timeline model, or NULL when the core is
- * unavailable. */
-void *replay_core_dock_create(void *timeline);
-void replay_core_dock_destroy(void *dock);
-
-void replay_core_dock_snapshot(const void *dock, struct replay_core_dock_state *out);
-void replay_core_dock_set_max_time(void *dock, int64_t usec, struct replay_core_dock_effects *out);
-void replay_core_dock_sync_buffer(void *dock, int32_t active, int64_t start_usec, int64_t end_usec,
-				  int64_t max_time_usec, struct replay_core_dock_effects *out);
-void replay_core_dock_seek(void *dock, int64_t usec, int64_t now_ms, struct replay_core_dock_effects *out);
-void replay_core_dock_scrub(void *dock, int64_t usec, int64_t now_ms, struct replay_core_dock_effects *out);
-void replay_core_dock_go_live(void *dock, int64_t now_ms, struct replay_core_dock_effects *out);
-void replay_core_dock_tick_preview(void *dock, int64_t now_ms, int32_t visible,
-				   struct replay_core_dock_effects *out);
-void replay_core_dock_set_preview_pending(void *dock, int32_t pending);
-void replay_core_dock_toggle_playback(void *dock, int64_t now_ms, struct replay_core_dock_effects *out);
-void replay_core_dock_playback_started(void *dock, int32_t accepted, int64_t now_ns,
-				       struct replay_core_dock_effects *out);
-void replay_core_dock_stop_playback(void *dock, struct replay_core_dock_effects *out);
-int64_t replay_core_dock_playback_target(const void *dock, int64_t now_ns);
-void replay_core_dock_playback_frame(void *dock, int64_t now_ms, int32_t status, int64_t dts_usec,
-				     int64_t target_usec, int64_t width, int64_t height, int64_t size,
-				     struct replay_core_dock_effects *out);
-void replay_core_dock_playback_advanced(void *dock, int64_t dts_usec, struct replay_core_dock_effects *out);
-void replay_core_dock_apply_export_status(void *dock, int32_t state, int32_t error,
-					  struct replay_core_dock_effects *out);
-
-/* Copies at most capacity rows and returns the total row count. */
-int32_t replay_core_dock_rows(const void *dock, struct replay_core_dock_row *out, int32_t capacity);
-/* Copies at most capacity export ranges and returns the total range count. */
-int32_t replay_core_dock_export_ranges(const void *dock, int32_t all, struct replay_core_dock_range *out,
-				       int32_t capacity);
+/* Closes the panel window and stops its thread. */
+void replay_core_ui_shutdown(void);
 
 #ifdef __cplusplus
 }

@@ -20,11 +20,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <plugin-support.h>
 
 #include "core-bridge.h"
+#include "replay-host.h"
 #include "replay-output.h"
-
-#ifdef OBS_REPLAY_PRO_UI
-#include "replay-dock.h"
-#endif
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
@@ -33,9 +30,7 @@ bool obs_module_load(void)
 {
 	obs_register_output(&obs_replay_pro_output);
 
-#ifdef OBS_REPLAY_PRO_UI
-	replay_dock_register();
-#endif
+	replay_host_install();
 
 	obs_log(LOG_INFO, "OBS Replay Pro loaded successfully (version %s)", PLUGIN_VERSION);
 	if (replay_core_available()) {
@@ -43,14 +38,15 @@ bool obs_module_load(void)
 	} else {
 		obs_log(LOG_WARNING, "Replay core not found, using the built-in fallback");
 	}
+	if (!replay_core_ui_available()) {
+		obs_log(LOG_WARNING, "Replay panel is not available in this core build");
+	}
 	return true;
 }
 
 void obs_module_unload(void)
 {
-#ifdef OBS_REPLAY_PRO_UI
-	replay_dock_unregister();
-#endif
+	replay_host_uninstall();
 
 	obs_log(LOG_INFO, "OBS Replay Pro unloaded");
 }

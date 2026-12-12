@@ -8,7 +8,6 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/finders")
 project(${_name} VERSION ${_version})
 
 option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
-option(ENABLE_QT "Use Qt functionality" ON)
 
 include(compilerconfig)
 include(defaults)
@@ -32,20 +31,6 @@ if(ENABLE_FRONTEND_API)
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::obs-frontend-api)
 endif()
 
-if(ENABLE_FRONTEND_API AND ENABLE_QT)
-  find_package(Qt6 COMPONENTS Widgets Core REQUIRED)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::Core Qt6::Widgets)
-  target_compile_options(
-    ${CMAKE_PROJECT_NAME}
-    PRIVATE $<$<C_COMPILER_ID:Clang,AppleClang>:-Wno-quoted-include-in-framework-header -Wno-comma>
-  )
-  set_target_properties(
-    ${CMAKE_PROJECT_NAME}
-    PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON
-  )
-  target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE OBS_REPLAY_PRO_UI)
-endif()
-
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE src)
 
 target_sources(
@@ -59,29 +44,20 @@ target_sources(
     src/replay-buffer.h
     src/replay-frame-decoder.c
     src/replay-frame-decoder.h
+    src/replay-host.c
+    src/replay-host.h
     src/replay-interface.h
     src/replay-output.c
     src/replay-output.h
 )
 
-if(ENABLE_FRONTEND_API AND ENABLE_QT)
-  target_sources(
-    ${CMAKE_PROJECT_NAME}
-    PRIVATE
-      src/replay-dock.cpp
-      src/replay-dock.h
-      src/replay-timeline.cpp
-      src/replay-timeline.hpp
-      res/replay-icons.qrc
-  )
-endif()
-
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 
 # The replay core lives in core/ and is built as a Go C shared library that the
-# plugin loads on demand (see src/core-bridge.c). Everything that needs libobs
-# or Qt stays in C/C++. Only Windows is wired up for now; elsewhere the plugin
-# uses the built-in fallback.
+# plugin loads on demand (see src/core-bridge.c). The panel is a GOUI window the
+# core opens itself, so the plugin only provides libobs access through
+# src/replay-host.c. Only Windows is wired up for now; elsewhere the plugin uses
+# the built-in fallback.
 option(ENABLE_GO_CORE "Build and load the Go replay core" ON)
 
 if(WIN32 AND ENABLE_GO_CORE)

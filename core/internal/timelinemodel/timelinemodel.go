@@ -1146,3 +1146,38 @@ func absInt64(value int64) int64 {
 	}
 	return value
 }
+
+/* --------------------------------------------------------- paint-side view */
+
+// Paint constants the widget mirrors, so what it draws and what the model hit
+// tests cannot drift apart.
+const (
+	GrooveMargin  = grooveMargin
+	GrooveInset   = grooveInset
+	MarkerHeight  = markerHeight
+	MarkHalfWidth = markHalfWidth
+	HitPadding    = hitPadding
+	RulerSpacing  = rulerSpacing
+)
+
+// PositionAtTime maps a cache timestamp to the widget x the model itself uses
+// for hit testing.
+func (m *Model) PositionAtTime(usec int64, width int) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.state.positionAtTime(usec, width)
+}
+
+// TimeAtPosition maps a widget x to the cache timestamp a click there seeks to.
+func (m *Model) TimeAtPosition(x, width int) int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.state.timeAtPosition(x, width)
+}
+
+// AxisEnd is the right edge of the visible axis, used by the ruler.
+func (m *Model) AxisEnd() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.state.axisEndValue()
+}
