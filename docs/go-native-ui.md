@@ -13,26 +13,24 @@ thread for the lifetime of `ui.Run`. Calls that update UI state must be
 dispatched with GOUI's `App.Post` / `App.Sync`; OBS encoder, audio, and video
 callbacks must never mutate widgets directly.
 
-The GOUI host is currently enabled only for Windows builds that include
-the Qt frontend/controller (ENABLE_FRONTEND_API=ON and ENABLE_QT=ON). The
-Qt-backed controller is still required for OBS output creation, encoder
-binding, timers, and export orchestration. Builds without that controller do
-not start a GOUI window with nonfunctional controls. When the Go core or GOUI
-startup is unavailable, the existing Qt dock remains as a compatibility
-fallback. Once the GOUI surface reaches feature parity and the OBS controller
-has been separated from Qt widgets, the fallback and Qt dependency can be
-removed.
+The plugin no longer discovers, links, or compiles Qt. The legacy
+Qt dock and timeline sources have been removed. The in-process GOUI host is
+currently built as a Go shared library on Windows; OBS orchestration is driven
+by a plain C++ controller registered with libobs tick callbacks. There is no
+Qt widget, Qt timer, Qt image, or Qt compatibility fallback in the plugin
+target. If the Go core cannot be loaded, the plugin logs that GOUI controls are
+unavailable rather than silently starting a second UI implementation.
 
 In GOUI mode, the visible window exposes start/stop buffer, save replay,
 export-all, five-second backward/forward seeking, and return-to-live actions.
 Timeline navigation is dispatched to the OBS controller thread and applied to
-the existing Go dock model; the GOUI process never reads OBS-owned media memory. A hidden `ReplayDock` controller is temporarily created
-without registering a visible Qt dock; it continues to own OBS output creation,
-encoder binding, native replay hotkey bindings, the existing replay model/timer, and export orchestration. It
-polls the Go action queue and publishes a compact dock snapshot to GOUI through
-the in-process C ABI. This is an intermediate migration seam, not the final
-removal of Qt from the backend. Playback controls remain withheld until the
-preview can be rendered in GOUI.
+the existing Go dock model; the GOUI process never reads OBS-owned media memory. A Qt-free `ReplayController` owns OBS output creation, encoder binding,
+buffer start/stop, save/export actions, seeking, and dock-state publication.
+It polls the Go action queue from an OBS tick callback and publishes a compact
+snapshot through the in-process C ABI. The current controller uses a basic
+x264/AAC encoder configuration; full OBS profile encoder parity and frontend
+hotkey mirroring still need to be restored. Playback/preview and clip selection
+are not yet exposed in GOUI.
 
 ## Media ownership
 
@@ -71,11 +69,13 @@ zero-copy preview implementation.
 - [x] Remove the standalone desktop module and IPC protocol/client.
 - [x] Link GOUI into the Go core shared library.
 - [x] Export GOUI start/stop through the plugin C ABI.
-- [x] Prefer GOUI when the Go core is available; retain Qt as a fallback.
+- [x] Remove Qt discovery/linking, Qt dock/timeline sources, and Qt fallback from the plugin target.
 - [x] Feed basic buffer/playback/export snapshots into GOUI controls through the in-process C ABI.
 - [x] Register independent OBS raw audio/video callbacks and expose callback-observed telemetry in GOUI.
 - [ ] Implement lifetime-safe GPU frame sharing for preview (GOUI currently exposes image.Image, so a native texture interop/custom renderer is still required).
-- [x] Move start/stop buffer, save replay, and export-all actions to GOUI.
+- [x] Move start/stop buffer, save replay, export-all, and timeline seek actions to the Qt-free OBS controller.
 - [ ] Move timeline, clip selection, and playback/preview controls to GOUI.
-- [ ] Remove the Qt compatibility dock after feature parity.
+- [x] Remove all Qt source files and Qt build dependencies from the plugin.
+- [ ] Restore OBS-profile encoder selection and native replay hotkey mirroring in the Qt-free controller.
+- [ ] Move clip selection and playback/preview controls to GOUI.
 - [ ] Extend the Go shared-library bridge beyond Windows.
