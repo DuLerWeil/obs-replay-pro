@@ -7,8 +7,6 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/finders")
 
 project(${_name} VERSION ${_version})
 
-option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
-
 
 include(compilerconfig)
 include(defaults)
@@ -27,9 +25,6 @@ if(TARGET OBS::w32-pthreads)
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::w32-pthreads)
 endif()
 
-if(NOT ENABLE_FRONTEND_API)
-  message(FATAL_ERROR "OBS Replay Pro requires obs-frontend-api for its in-process GOUI controller")
-endif()
 find_package(obs-frontend-api REQUIRED)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::obs-frontend-api)
 
