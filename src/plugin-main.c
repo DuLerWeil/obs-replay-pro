@@ -55,8 +55,8 @@ void obs_module_unload(void)
 {
 #ifdef OBS_REPLAY_PRO_UI
 	replay_dock_unregister();
-	replay_core_ui_stop();
 #endif
+	replay_core_ui_stop();
 
 	obs_log(LOG_INFO, "OBS Replay Pro unloaded");
 }
