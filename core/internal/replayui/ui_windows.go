@@ -30,11 +30,31 @@ var (
 	runStarted bool
 	done       = make(chan struct{})
 	doneOnce   sync.Once
+
+	traceOnce sync.Once
+	traceFile *os.File
 )
+
+// trace appends one unbuffered line per UI start-up step. A hung Windows
+// OpenGL window cannot report through the OBS log, so the sequence is written
+// next to the temporary files instead.
+func trace(format string, args ...any) {
+	traceOnce.Do(func() {
+		path := filepath.Join(os.TempDir(), "obs-replay-fyne-trace.log")
+		if f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+			traceFile = f
+		}
+	})
+	if traceFile == nil {
+		return
+	}
+	fmt.Fprintf(traceFile, "%s %s\n", time.Now().Format("15:04:05.000"), fmt.Sprintf(format, args...))
+}
 
 // Start launches the Fyne event loop on a dedicated, OS-thread-locked UI thread.
 // The Go core is loaded as an in-process C shared library by the Windows plugin.
 func Start() error {
+	var startErr error
 	startOnce.Do(func() {
 		stateMu.Lock()
 		runStarted = true
@@ -45,16 +65,30 @@ func Start() error {
 		signalReady := func() { readyOnce.Do(func() { close(ready) }) }
 
 		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					trace("ui: panic %v", r)
+					signalReady()
+					doneOnce.Do(func() { close(done) })
+				}
+			}()
+
+			trace("ui: goroutine start")
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
+			trace("ui: thread locked")
 
 			a := app.NewWithID("com.obsreplaypro.plugin")
+			trace("ui: app created")
 			a.Settings().SetTheme(cjkTheme{Theme: theme.DefaultTheme()})
+			trace("ui: theme set")
 
 			window := a.NewWindow("OBS Replay Pro")
+			trace("ui: window created")
 			window.Resize(fyne.NewSize(1120, 760))
 			refs := &uiRefs{}
 			window.SetContent(buildContent(refs))
+			trace("ui: content set")
 			window.SetCloseIntercept(a.Quit)
 
 			stateMu.Lock()
@@ -63,8 +97,10 @@ func Start() error {
 
 			go refreshLoop(refs)
 			signalReady()
+			trace("ui: ready signaled")
 
 			window.ShowAndRun()
+			trace("ui: event loop returned")
 
 			stateMu.Lock()
 			currentApp = nil
@@ -73,10 +109,28 @@ func Start() error {
 			doneOnce.Do(func() { close(done) })
 		}()
 
-		<-ready
+		select {
+		case <-ready:
+			trace("start: ui ready")
+		case <-done:
+			trace("start: event loop exited before ready")
+			startErr = fmt.Errorf("replay UI: the event loop exited before the window became ready")
+		case <-time.After(20 * time.Second):
+			trace("start: timed out waiting for the window")
+			startErr = fmt.Errorf("replay UI: the Fyne window did not become ready")
+		}
 	})
 
-	return nil
+	if startErr != nil {
+		return startErr
+	}
+
+	select {
+	case <-done:
+		return fmt.Errorf("replay UI: the event loop exited")
+	default:
+		return nil
+	}
 }
 
 // Stop requests orderly shutdown of the Fyne event loop.
@@ -90,7 +144,11 @@ func Stop() {
 		current.Quit()
 	}
 	if started {
-		<-done
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			trace("stop: event loop did not return in time")
+		}
 	}
 }
 
@@ -100,11 +158,13 @@ func Done() <-chan struct{} { return done }
 func refreshLoop(refs *uiRefs) {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
+	var once sync.Once
 	for {
 		select {
 		case <-done:
 			return
 		case <-ticker.C:
+			once.Do(func() { trace("refresh: first tick") })
 			fyne.Do(func() { refresh(refs) })
 		}
 	}
