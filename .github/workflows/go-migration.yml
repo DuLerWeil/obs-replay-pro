@@ -4,14 +4,16 @@ on:
   pull_request:
     paths:
       - "core/**"
-      - "desktop/**"
+      - "src/core-bridge.*"
+      - "src/plugin-main.c"
       - ".github/workflows/go-migration.yml"
   push:
     branches:
       - "migration/**"
     paths:
       - "core/**"
-      - "desktop/**"
+      - "src/core-bridge.*"
+      - "src/plugin-main.c"
       - ".github/workflows/go-migration.yml"
 
 permissions:
@@ -19,7 +21,7 @@ permissions:
 
 jobs:
   core-tests:
-    name: Core tests
+    name: Go core tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,24 +29,27 @@ jobs:
         with:
           go-version: "1.25.x"
           cache-dependency-path: core/go.mod
+      - name: Resolve GoUI dependencies
+        working-directory: core
+        run: go mod download
       - name: Test core packages
         working-directory: core
         run: go test ./...
 
-  desktop-windows:
-    name: Native desktop build (Windows)
+  goui-windows:
+    name: GOUI Windows package build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.25.x"
-          cache-dependency-path: desktop/go.mod
-      - name: Resolve desktop dependencies
-        working-directory: desktop
+          cache-dependency-path: core/go.mod
+      - name: Resolve GoUI dependencies
+        working-directory: core
         run: go mod download
-      - name: Build desktop application
-        working-directory: desktop
+      - name: Compile in-process GOUI host
+        working-directory: core
         env:
           CGO_ENABLED: "0"
-        run: go build -trimpath -ldflags="-s -w" -o ReplayPro.exe .
+        run: go test ./internal/replayui
