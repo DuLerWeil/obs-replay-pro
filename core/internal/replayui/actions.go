@@ -6,13 +6,16 @@ const (
 	ActionSaveReplay
 	ActionTogglePlayback
 	ActionExportAll
+	ActionSeekBackward
+	ActionSeekForward
+	ActionGoLive
 )
 
 var uiActions = make(chan int32, 32)
 
 // QueueAction posts a UI command for the OBS-side controller to consume.
 func QueueAction(action int32) bool {
-	if action <= ActionNone || action > ActionExportAll {
+	if action <= ActionNone || action > ActionGoLive {
 		return false
 	}
 	select {
