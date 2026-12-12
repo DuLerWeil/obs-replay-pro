@@ -67,6 +67,11 @@ func Start() error {
 							ui.Button("导出全部").OnClick(func() { QueueAction(ActionExportAll) }),
 						).Spacing(8),
 						ui.HBox(
+							ui.Button("后退 5 秒").OnClick(func() { QueueAction(ActionSeekBackward) }),
+							ui.Button("前进 5 秒").OnClick(func() { QueueAction(ActionSeekForward) }),
+							ui.Button("回到实时").OnClick(func() { QueueAction(ActionGoLive) }),
+						).Spacing(8),
+						ui.HBox(
 							ui.VBox(
 								ui.Label("实时预览"),
 								ui.VBox(
