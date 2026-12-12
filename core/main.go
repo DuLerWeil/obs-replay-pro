@@ -196,6 +196,11 @@ func replay_core_ui_stop() {
 	replayui.Stop()
 }
 
+//export replay_core_ui_update_media_state
+func replay_core_ui_update_media_state(videoActive C.int32_t, audioActive C.int32_t) {
+	replayui.UpdateMediaState(videoActive != 0, audioActive != 0)
+}
+
 //export replay_core_version
 func replay_core_version() *C.char {
 	versionOnce.Do(func() {
