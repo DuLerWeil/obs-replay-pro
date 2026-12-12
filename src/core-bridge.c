@@ -20,6 +20,8 @@ typedef const char *(__cdecl *core_version_fn)(void);
 typedef int32_t(__cdecl *core_ui_start_fn)(void);
 typedef void(__cdecl *core_ui_stop_fn)(void);
 typedef void(__cdecl *core_ui_media_state_fn)(int32_t, int32_t);
+typedef void(__cdecl *core_ui_dock_state_fn)(int32_t, int64_t, int64_t, int64_t, int64_t, int32_t, int32_t, int32_t, int32_t);
+typedef int32_t(__cdecl *core_ui_take_action_fn)(void);
 typedef const char *(__cdecl *core_mux_args_fn)(const struct replay_core_mux_request *request, size_t *len);
 typedef struct replay_core_prepared_packet *(__cdecl *core_plan_packets_fn)(const struct replay_core_packet_meta *packets,
 									    size_t count, int64_t base_offset_usec,
@@ -77,6 +79,8 @@ static core_version_fn core_version;
 static core_ui_start_fn core_ui_start;
 static core_ui_stop_fn core_ui_stop;
 static core_ui_media_state_fn core_ui_update_media_state;
+static core_ui_dock_state_fn core_ui_update_dock_state;
+static core_ui_take_action_fn core_ui_take_action;
 static core_mux_args_fn core_mux_args;
 static core_plan_packets_fn core_plan_packets;
 static core_free_fn core_free_args;
@@ -163,6 +167,8 @@ static BOOL CALLBACK load_core(PINIT_ONCE once, PVOID parameter, PVOID *context)
 	core_ui_start = (core_ui_start_fn)GetProcAddress(core_module, "replay_core_ui_start");
 	core_ui_stop = (core_ui_stop_fn)GetProcAddress(core_module, "replay_core_ui_stop");
 	core_ui_update_media_state = (core_ui_media_state_fn)GetProcAddress(core_module, "replay_core_ui_update_media_state");
+	core_ui_update_dock_state = (core_ui_dock_state_fn)GetProcAddress(core_module, "replay_core_ui_update_dock_state");
+	core_ui_take_action = (core_ui_take_action_fn)GetProcAddress(core_module, "replay_core_ui_take_action");
 	core_mux_args = (core_mux_args_fn)GetProcAddress(core_module, "replay_core_build_mux_args");
 	core_plan_packets = (core_plan_packets_fn)GetProcAddress(core_module, "replay_core_plan_packets");
 	core_free_args = (core_free_fn)GetProcAddress(core_module, "replay_core_free_args");
@@ -320,6 +326,23 @@ void replay_core_ui_update_media_state(bool video_active, bool audio_active)
 	if (replay_core_available() && core_ui_update_media_state) {
 		core_ui_update_media_state(video_active ? 1 : 0, audio_active ? 1 : 0);
 	}
+}
+
+void replay_core_ui_update_dock_state(int32_t buffer_active, int64_t buffer_start, int64_t buffer_end,
+				      int64_t max_duration, int64_t playhead, int32_t playing,
+				      int32_t export_state, int32_t export_error, int32_t selection_count)
+{
+	if (replay_core_available() && core_ui_update_dock_state) {
+		core_ui_update_dock_state(buffer_active, buffer_start, buffer_end, max_duration, playhead,
+					  playing, export_state, export_error, selection_count);
+	}
+}
+
+int32_t replay_core_ui_take_action(void)
+{
+	if (replay_core_available() && core_ui_take_action)
+		return core_ui_take_action();
+	return 0;
 }
 
 const char *replay_core_build_mux_args(const struct replay_core_mux_request *request, size_t *len)
@@ -734,6 +757,26 @@ void replay_core_ui_update_media_state(bool video_active, bool audio_active)
 {
 	(void)video_active;
 	(void)audio_active;
+}
+
+void replay_core_ui_update_dock_state(int32_t buffer_active, int64_t buffer_start, int64_t buffer_end,
+				      int64_t max_duration, int64_t playhead, int32_t playing,
+				      int32_t export_state, int32_t export_error, int32_t selection_count)
+{
+	(void)buffer_active;
+	(void)buffer_start;
+	(void)buffer_end;
+	(void)max_duration;
+	(void)playhead;
+	(void)playing;
+	(void)export_state;
+	(void)export_error;
+	(void)selection_count;
+}
+
+int32_t replay_core_ui_take_action(void)
+{
+	return 0;
 }
 
 const char *replay_core_build_mux_args(const struct replay_core_mux_request *request, size_t *len)
