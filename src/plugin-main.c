@@ -18,6 +18,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include <obs-module.h>
 #include <plugin-support.h>
+#include <util/platform.h>
 
 #include "core-bridge.h"
 #include "replay-output.h"
@@ -33,9 +34,50 @@ OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
 static bool legacy_dock_registered;
 #endif
 
+static volatile bool raw_video_seen;
+static volatile bool raw_audio_seen;
+static float media_ui_tick_elapsed;
+
+static void raw_video_callback(void *param, struct video_data *frame)
+{
+	(void)param;
+	if (frame && frame->data[0])
+		os_atomic_set_bool(&raw_video_seen, true);
+}
+
+static void raw_audio_callback(void *param, size_t mix_idx, struct audio_data *data)
+{
+	(void)param;
+	(void)mix_idx;
+	if (data && data->frames > 0 && data->data[0])
+		os_atomic_set_bool(&raw_audio_seen, true);
+}
+
+static void media_ui_tick(void *param, float seconds)
+{
+	(void)param;
+	media_ui_tick_elapsed += seconds;
+	if (media_ui_tick_elapsed < 0.25f)
+		return;
+
+	media_ui_tick_elapsed = 0.0f;
+	replay_core_ui_update_media_state(os_atomic_load_bool(&raw_video_seen),
+					  os_atomic_load_bool(&raw_audio_seen));
+}
+
 bool obs_module_load(void)
 {
 	obs_register_output(&obs_replay_pro_output);
+
+	/* Raw callbacks are independent of the encoded replay output. They only
+	 * observe callback presence; OBS-owned buffers are never retained. */
+	os_atomic_set_bool(&raw_video_seen, false);
+	os_atomic_set_bool(&raw_audio_seen, false);
+	media_ui_tick_elapsed = 0.0f;
+	obs_add_raw_video_callback(NULL, raw_video_callback, NULL);
+	for (size_t mix = 0; mix < MAX_AUDIO_MIXES; mix++)
+		obs_add_raw_audio_callback(mix, NULL, raw_audio_callback, NULL);
+	obs_add_tick_callback(media_ui_tick, NULL);
 
 	obs_log(LOG_INFO, "OBS Replay Pro loaded successfully (version %s)", PLUGIN_VERSION);
 	bool goui_started = false;
@@ -63,6 +105,11 @@ bool obs_module_load(void)
 
 void obs_module_unload(void)
 {
+	obs_remove_tick_callback(media_ui_tick, NULL);
+	obs_remove_raw_video_callback(raw_video_callback, NULL);
+	for (size_t mix = 0; mix < MAX_AUDIO_MIXES; mix++)
+		obs_remove_raw_audio_callback(mix, raw_audio_callback, NULL);
+
 #ifdef OBS_REPLAY_PRO_UI
 	if (legacy_dock_registered) {
 		replay_dock_unregister();
