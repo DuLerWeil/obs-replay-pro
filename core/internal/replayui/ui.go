@@ -163,7 +163,7 @@ func dockCacheStatus() string {
 	if !state.BufferActive {
 		return "等待缓存启动"
 	}
-	return fmt.Sprintf("已缓存区间：%d 个片段 · %.1f 秒", state.SelectionCount, float64(state.BufferEnd-state.BufferStart)/1e6)
+	return fmt.Sprintf("已选片段：%d · 缓存时长 %.1f 秒", state.SelectionCount, float64(state.BufferEnd-state.BufferStart)/1e6)
 }
 
 func dockPlaybackStatus() string {
@@ -178,7 +178,7 @@ func dockTimelineStatus() string {
 	if !state.BufferActive || state.BufferEnd <= state.BufferStart {
 		return "时间轴：等待缓存数据"
 	}
-	return fmt.Sprintf("时间轴：%.2f 秒 — %.2f 秒 · 播放头 %.2f 秒", float64(state.BufferStart)/1e6, float64(state.BufferEnd)/1e6, float64(state.Playhead)/1e6)
+	return fmt.Sprintf("时间轴：0.00 — %.2f 秒 · 播放头 %.2f 秒", float64(state.BufferEnd-state.BufferStart)/1e6, float64(state.Playhead-state.BufferStart)/1e6)
 }
 
 func dockExportStatus() string {
