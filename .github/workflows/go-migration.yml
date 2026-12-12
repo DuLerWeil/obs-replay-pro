@@ -23,6 +23,10 @@ on:
       - "docs/go-native-ui.md"
       - ".github/workflows/go-migration.yml"
 
+concurrency:
+  group: go-migration-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
