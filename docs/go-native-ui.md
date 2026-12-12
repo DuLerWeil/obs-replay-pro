@@ -39,6 +39,12 @@ specific GPU resource handle with synchronization and a lifetime guarantee.
 A true zero-copy preview requires the latter; passing the borrowed CPU pointers
 through a Go handle does not make their lifetime longer.
 
+The plugin registers OBS raw video and all mixer-track raw audio callbacks.
+They only mark whether each callback has been observed at least once since
+module load, and the GOUI status panel displays that telemetry. The borrowed
+frame/audio pointers are not retained or copied. This is a lifecycle-safe
+capture probe, not a media transport or preview.
+
 The encoded packet path is already reference-counted. The raw-frame/GPU
 interop path is not yet implemented in this migration. Until it is, the GOUI
 preview remains an integration placeholder and must not be treated as a
@@ -51,7 +57,7 @@ zero-copy preview implementation.
 - [x] Export GOUI start/stop through the plugin C ABI.
 - [x] Prefer GOUI when the Go core is available; retain Qt as a fallback.
 - [ ] Feed replay/cache/export snapshots into GOUI controls.
-- [x] Register independent OBS raw audio/video callbacks and expose callback activity in GOUI.
+- [x] Register independent OBS raw audio/video callbacks and expose callback-observed telemetry in GOUI.
 - [ ] Implement lifetime-safe GPU frame sharing for preview (GOUI currently exposes image.Image, so a native texture interop/custom renderer is still required).
 - [ ] Move timeline, clip selection, playback, and export actions to GOUI.
 - [ ] Remove the Qt compatibility dock after feature parity.
