@@ -38,10 +38,10 @@ int configuredBufferSeconds()
 		return 60;
 	const char *mode = config_get_string(config, "Output", "Mode");
 	const bool advanced = mode && std::strcmp(mode, "Advanced") == 0;
-	int seconds = config_get_int(config, advanced ? "AdvOut" : "SimpleOutput", "RecRBTime");
+	int64_t seconds = config_get_int(config, advanced ? "AdvOut" : "SimpleOutput", "RecRBTime");
 	if (seconds <= 0)
 		seconds = config_get_int(config, advanced ? "SimpleOutput" : "AdvOut", "RecRBTime");
-	return std::clamp(seconds > 0 ? seconds : 60, 1, 24 * 60 * 60);
+	return static_cast<int>(std::clamp<int64_t>(seconds > 0 ? seconds : 60, 1, 24 * 60 * 60));
 }
 
 bool createOutput(ReplayController *controller)
