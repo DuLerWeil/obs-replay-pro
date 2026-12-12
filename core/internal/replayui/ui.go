@@ -129,15 +129,15 @@ func Done() <-chan struct{} { return done }
 func mediaVideoStatus() string {
 	video, _ := mediaState()
 	if video {
-		return "OBS 原始视频回调：活动中（帧数据未复制）"
+		return "已收到 OBS 原始视频回调（帧数据未复制）"
 	}
-	return "OBS 原始视频回调：等待帧"
+	return "尚未收到 OBS 原始视频回调"
 }
 
 func mediaAudioStatus() string {
 	_, audio := mediaState()
 	if audio {
-		return "OBS 原始音频回调：活动中（帧数据未复制）"
+		return "已收到 OBS 原始音频回调（帧数据未复制）"
 	}
-	return "OBS 原始音频回调：等待帧"
+	return "尚未收到 OBS 原始音频回调"
 }
