@@ -167,6 +167,8 @@ import "C"
 
 import (
 	"runtime/cgo"
+
+	"github.com/DuLerWeil/obs-replay-pro/core/internal/replayui"
 	"sync"
 	"unsafe"
 
@@ -180,6 +182,19 @@ var (
 	versionOnce sync.Once
 	versionPtr  *C.char
 )
+
+//export replay_core_ui_start
+func replay_core_ui_start() C.int32_t {
+	if err := replayui.Start(); err != nil {
+		return 0
+	}
+	return 1
+}
+
+//export replay_core_ui_stop
+func replay_core_ui_stop() {
+	replayui.Stop()
+}
 
 //export replay_core_version
 func replay_core_version() *C.char {
