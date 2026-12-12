@@ -1,0 +1,58 @@
+# In-process GoUI migration
+
+## Process and UI ownership
+
+The GOUI host is part of `core`, which is built as the Go C shared library
+loaded by the OBS plugin. The plugin starts and stops it through the existing
+C ABI bridge. The window and the OBS plugin therefore share one process and
+address space. There is no standalone desktop executable, named pipe, socket,
+or serialized IPC control/data channel.
+
+GOUI owns its own native UI thread. The host locks that goroutine to its OS
+thread for the lifetime of `ui.Run`. Calls that update UI state must be
+dispatched with GOUI's `App.Post` / `App.Sync`; OBS encoder, audio, and video
+callbacks must never mutate widgets directly.
+
+The GOUI host is currently enabled by the Windows Go shared-library bridge.
+When the Go core or GOUI startup is unavailable, the existing Qt dock remains
+as a compatibility fallback. Once the GoUI surface reaches feature parity,
+the fallback can be removed and the Qt sources/dependencies retired.
+
+## Media ownership
+
+Encoded packets continue to enter the replay cache through the existing
+`obs_output_info.encoded_packet` callback. The cache/export path uses
+`obs_encoder_packet_ref()` and `obs_encoder_packet_release()`; the UI must
+not copy encoded payloads or retain an unreferenced packet pointer.
+
+Raw media is a separate OBS capture path. The `raw_video`, `raw_audio`, and
+`raw_audio2` members of `obs_output_info` apply to non-encoded outputs, so
+they cannot simply be added to the current `OBS_OUTPUT_ENCODED` replay output.
+To observe raw media while preserving encoded packets, use OBS's independent
+raw-video and raw-audio callback registration APIs.
+
+Raw callback frame planes are borrowed callback data, not durable reference-
+counted objects. A pointer received by a callback must not be retained and
+consumed later by the GOUI thread. Any asynchronous consumer needs an explicit
+ownership strategy: a copy into a bounded native buffer pool, or a backend-
+specific GPU resource handle with synchronization and a lifetime guarantee.
+A true zero-copy preview requires the latter; passing the borrowed CPU pointers
+through a Go handle does not make their lifetime longer.
+
+The encoded packet path is already reference-counted. The raw-frame/GPU
+interop path is not yet implemented in this migration. Until it is, the GOUI
+preview remains an integration placeholder and must not be treated as a
+zero-copy preview implementation.
+
+## Current migration status
+
+- [x] Remove the standalone desktop module and IPC protocol/client.
+- [x] Link GOUI into the Go core shared library.
+- [x] Export GOUI start/stop through the plugin C ABI.
+- [x] Prefer GOUI when the Go core is available; retain Qt as a fallback.
+- [ ] Feed replay/cache/export snapshots into GOUI controls.
+- [ ] Register independent OBS raw audio/video callbacks.
+- [ ] Implement lifetime-safe GPU frame sharing for preview.
+- [ ] Move timeline, clip selection, playback, and export actions to GOUI.
+- [ ] Remove the Qt compatibility dock after feature parity.
+- [ ] Extend the Go shared-library bridge beyond Windows.
