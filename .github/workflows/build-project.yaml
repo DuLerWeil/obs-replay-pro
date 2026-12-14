@@ -173,6 +173,30 @@ jobs:
           "pluginName=${ProductName}" >> $env:GITHUB_OUTPUT
           "pluginVersion=${ProductVersion}" >> $env:GITHUB_OUTPUT
 
+      - name: Set Up Go Core Toolchain 🔧
+        run: |
+          # The Go replay core is built with cgo, which needs a C compiler. The
+          # image ships MinGW-w64 but does not put it on PATH.
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            $Candidates = @(
+              'C:\msys64\mingw64\bin\gcc.exe',
+              'C:\mingw64\bin\gcc.exe',
+              'C:\ProgramData\mingw64\mingw64\bin\gcc.exe'
+            )
+            $Gcc = $Candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $Gcc) {
+              throw "gcc was not found; the Go replay core needs a C compiler"
+            }
+            "CC=$Gcc" >> $env:GITHUB_ENV
+          }
+
+          go version
+
+          Push-Location core
+          $env:CGO_ENABLED = '0'
+          go test ./internal/...
+          Pop-Location
+
       - name: Build Plugin 🧱
         uses: ./.github/actions/build-plugin
         with:

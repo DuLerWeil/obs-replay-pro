@@ -8,7 +8,6 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/finders")
 project(${_name} VERSION ${_version})
 
 option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
-option(ENABLE_QT "Use Qt functionality" ON)
 
 include(compilerconfig)
 include(defaults)
@@ -32,46 +31,80 @@ if(ENABLE_FRONTEND_API)
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::obs-frontend-api)
 endif()
 
-if(ENABLE_FRONTEND_API AND ENABLE_QT)
-  find_package(Qt6 COMPONENTS Widgets Core REQUIRED)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::Core Qt6::Widgets)
-  target_compile_options(
-    ${CMAKE_PROJECT_NAME}
-    PRIVATE $<$<C_COMPILER_ID:Clang,AppleClang>:-Wno-quoted-include-in-framework-header -Wno-comma>
-  )
-  set_target_properties(
-    ${CMAKE_PROJECT_NAME}
-    PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON
-  )
-  target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE OBS_REPLAY_PRO_UI)
-endif()
-
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE src)
 
 target_sources(
   ${CMAKE_PROJECT_NAME}
   PRIVATE
     src/plugin-main.c
+    src/core-bridge.c
+    src/core-bridge.h
     src/ffmpeg-mux.h
     src/replay-buffer.c
     src/replay-buffer.h
     src/replay-frame-decoder.c
     src/replay-frame-decoder.h
+    src/replay-host.c
+    src/replay-host.h
     src/replay-interface.h
     src/replay-output.c
     src/replay-output.h
 )
 
-if(ENABLE_FRONTEND_API AND ENABLE_QT)
-  target_sources(
-    ${CMAKE_PROJECT_NAME}
-    PRIVATE
-      src/replay-dock.cpp
-      src/replay-dock.h
-      src/replay-timeline.cpp
-      src/replay-timeline.hpp
-      res/replay-icons.qrc
-  )
-endif()
-
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
+
+# The replay core lives in core/ and is built as a Go C shared library that the
+# plugin loads on demand (see src/core-bridge.c). The panel is a gogpu/ui window the
+# core opens itself, so the plugin only provides libobs access through
+# src/replay-host.c. Only Windows is wired up for now; elsewhere the plugin uses
+# the built-in fallback.
+option(ENABLE_GO_CORE "Build and load the Go replay core" ON)
+
+if(WIN32 AND ENABLE_GO_CORE)
+  find_program(GO_EXECUTABLE NAMES go DOC "Go compiler used to build the replay core")
+  if(NOT GO_EXECUTABLE)
+    message(
+      FATAL_ERROR
+      "The Go replay core needs a Go toolchain. Install Go or pass -DGO_EXECUTABLE=<path to go.exe>, or configure with -DENABLE_GO_CORE=OFF."
+    )
+  endif()
+
+  set(go_core_dir "${CMAKE_CURRENT_SOURCE_DIR}/core")
+  file(
+    GLOB_RECURSE go_core_sources CONFIGURE_DEPENDS
+    "${go_core_dir}/*.go"
+    "${go_core_dir}/go.mod"
+  )
+  set(go_core_output "${CMAKE_CURRENT_BINARY_DIR}/go/$<CONFIG>/obs-replay-core.dll")
+
+  add_custom_command(
+    OUTPUT "${go_core_output}"
+    COMMAND
+      ${CMAKE_COMMAND} -E env CGO_ENABLED=1 "${GO_EXECUTABLE}" build
+      -buildmode=c-shared -trimpath -o "${go_core_output}" .
+    WORKING_DIRECTORY "${go_core_dir}"
+    DEPENDS ${go_core_sources}
+    COMMENT "Building the Go replay core"
+    VERBATIM
+  )
+
+  add_custom_target(obs-replay-core ALL DEPENDS "${go_core_output}")
+
+  # Keep the core next to the plugin in the developer rundir so OBS finds it
+  # when the plugin is loaded straight from the build tree.
+  add_custom_command(
+    TARGET obs-replay-core
+    POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/rundir/$<CONFIG>"
+    COMMAND
+      ${CMAKE_COMMAND} -E copy_if_different "${go_core_output}"
+      "${CMAKE_CURRENT_BINARY_DIR}/rundir/$<CONFIG>/"
+    COMMENT "Copying the Go replay core to the rundir"
+    VERBATIM
+  )
+
+  add_dependencies(${CMAKE_PROJECT_NAME} obs-replay-core)
+  install(FILES "${go_core_output}" DESTINATION "${CMAKE_PROJECT_NAME}/bin/64bit")
+else()
+  message(STATUS "Go replay core disabled: the plugin uses the built-in fallback")
+endif()
