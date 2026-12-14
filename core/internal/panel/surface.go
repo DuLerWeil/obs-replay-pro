@@ -74,19 +74,23 @@ type replaySurface struct {
 	layoutValid   bool
 	shown         bool
 
-	frame       *image.RGBA
-	frameGen    uint64
-	status      string
-	rows        []dockmodel.Row
-	highlighted int
-	scroll      float32
-	snapshot    dockmodel.Snapshot
-	collapsed   bool
+	frame        *image.RGBA
+	frameGen     uint64
+	frameRetired []byte
+	status       string
+	rows         []dockmodel.Row
+	highlighted  int
+	scroll       float32
+	snapshot     dockmodel.Snapshot
+	collapsed    bool
 
-	previewScaled *image.RGBA
-	previewGen    uint64
-	previewW      int
-	previewH      int
+	previewScaled   *image.RGBA
+	previewGen      uint64
+	previewW        int
+	previewH        int
+	previewTaps     []previewTap
+	previewTapsSrcW int
+	previewTapsDstW int
 
 	hoverControl   int
 	pressedControl int
@@ -160,11 +164,30 @@ func (s *replaySurface) setInterval(milliseconds int) {
 	}
 }
 
+// acquireFrameBuffer hands the decoder a buffer to write the next frame into.
+// The previous frame's pixels are recycled so playback does not allocate a
+// full-size image every frame.
+func (s *replaySurface) acquireFrameBuffer(size int) []byte {
+	if size <= 0 {
+		return nil
+	}
+	s.mu.Lock()
+	buf := s.frameRetired
+	s.frameRetired = nil
+	s.mu.Unlock()
+	if cap(buf) >= size {
+		return buf[:size]
+	}
+	return make([]byte, size)
+}
+
 func (s *replaySurface) setFrame(frame *image.RGBA) {
 	s.mu.Lock()
+	if s.frame != nil && len(s.frame.Pix) > 0 {
+		s.frameRetired = s.frame.Pix[:cap(s.frame.Pix)]
+	}
 	s.frame = frame
 	s.frameGen++
-	s.previewScaled = nil
 	s.previewGen = 0
 	s.mu.Unlock()
 	s.invalidate()
@@ -172,10 +195,12 @@ func (s *replaySurface) setFrame(frame *image.RGBA) {
 
 func (s *replaySurface) clearFrame() {
 	s.mu.Lock()
-	changed := s.frame != nil || s.previewScaled != nil
+	changed := s.frame != nil
+	if s.frame != nil && len(s.frame.Pix) > 0 {
+		s.frameRetired = s.frame.Pix[:cap(s.frame.Pix)]
+	}
 	s.frame = nil
 	s.frameGen++
-	s.previewScaled = nil
 	s.previewGen = 0
 	s.mu.Unlock()
 	if changed {
@@ -241,10 +266,25 @@ func (s *replaySurface) rowsChanged() {
 	highlighted := s.session.timeline.Snapshot().Highlighted
 
 	s.mu.Lock()
+	changed := s.highlighted != highlighted || !rowsEqual(s.rows, rows)
 	s.rows = rows
 	s.highlighted = highlighted
 	s.mu.Unlock()
-	s.invalidate()
+	if changed {
+		s.invalidate()
+	}
+}
+
+func rowsEqual(a, b []dockmodel.Row) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *replaySurface) syncControls(snapshot dockmodel.Snapshot) {
@@ -275,9 +315,17 @@ func (s *replaySurface) syncControls(snapshot dockmodel.Snapshot) {
 
 /* -------------------------------------------------------- timeline effects */
 
+func timelineEffectsChanged(effects timelinemodel.Effects) bool {
+	return effects.Changed || effects.PlayheadChanged || effects.SelectionsChanged ||
+		effects.GoLive || effects.MarkerClicked || effects.Cursor != timelinemodel.CursorUnchanged
+}
+
 func (s *replaySurface) refreshFromTimeline(effects timelinemodel.Effects) {
 	if effects.SelectionsChanged {
 		s.rowsChanged()
+	}
+	if !timelineEffectsChanged(effects) {
+		return
 	}
 	s.updateHighlighted()
 	s.invalidate()
@@ -309,6 +357,9 @@ func (s *replaySurface) handleTimelineEffects(effects timelinemodel.Effects) {
 	}
 	if effects.MarkerClicked {
 		s.handleMarkerClicked()
+	}
+	if !timelineEffectsChanged(effects) {
+		return
 	}
 	s.updateHighlighted()
 	s.invalidate()
@@ -533,6 +584,16 @@ func (s *replaySurface) clampScrollLocked() {
 
 /* ------------------------------------------------------------ preview cache */
 
+type previewTap struct {
+	x0  int
+	x1  int
+	wx1 uint32
+}
+
+// previewImageLocked scales the decoded frame into the preview box. It works
+// straight on the pixel slices with fixed-point bilinear weights and reuses
+// both the destination image and the horizontal sampling taps, because this
+// runs for every playback frame.
 func (s *replaySurface) previewImageLocked(frame *image.RGBA, gen uint64, targetW, targetH int) *image.RGBA {
 	if s.previewScaled != nil && s.previewGen == gen && s.previewW == targetW && s.previewH == targetH {
 		return s.previewScaled
@@ -558,9 +619,21 @@ func (s *replaySurface) previewImageLocked(frame *image.RGBA, gen uint64, target
 		dstH = 1
 	}
 
-	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	dst := s.previewScaled
+	if dst == nil || dst.Bounds().Dx() != dstW || dst.Bounds().Dy() != dstH {
+		dst = image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	}
+	taps := s.previewXTapsLocked(srcW, dstW)
+
+	srcPix := frame.Pix
+	srcStride := frame.Stride
+	base := frame.PixOffset(bounds.Min.X, bounds.Min.Y)
+	dstPix := dst.Pix
+	dstStride := dst.Stride
+	invDstH := float32(srcH) / float32(dstH)
+
 	for y := 0; y < dstH; y++ {
-		sy := (float32(y)+0.5)*float32(srcH)/float32(dstH) - 0.5
+		sy := (float32(y)+0.5)*invDstH - 0.5
 		y0 := int(math.Floor(float64(sy)))
 		fy := sy - float32(y0)
 		y1 := y0 + 1
@@ -576,34 +649,34 @@ func (s *replaySurface) previewImageLocked(frame *image.RGBA, gen uint64, target
 		if y1 >= srcH {
 			y1 = srcH - 1
 		}
+		wy1 := uint32(fy*256 + 0.5)
+		if wy1 > 256 {
+			wy1 = 256
+		}
+		wy0 := uint32(256) - wy1
+
+		row0 := base + y0*srcStride
+		row1 := base + y1*srcStride
+		drow := y * dstStride
 		for x := 0; x < dstW; x++ {
-			sx := (float32(x)+0.5)*float32(srcW)/float32(dstW) - 0.5
-			x0 := int(math.Floor(float64(sx)))
-			fx := sx - float32(x0)
-			x1 := x0 + 1
-			if x0 < 0 {
-				x0 = 0
-			}
-			if x0 >= srcW {
-				x0 = srcW - 1
-			}
-			if x1 < 0 {
-				x1 = 0
-			}
-			if x1 >= srcW {
-				x1 = srcW - 1
-			}
+			tap := taps[x]
+			wx1 := tap.wx1
+			wx0 := uint32(256) - wx1
+			p00 := row0 + tap.x0*4
+			p10 := row0 + tap.x1*4
+			p01 := row1 + tap.x0*4
+			p11 := row1 + tap.x1*4
+			w00 := wx0 * wy0
+			w10 := wx1 * wy0
+			w01 := wx0 * wy1
+			w11 := wx1 * wy1
 
-			c00 := frame.RGBAAt(bounds.Min.X+x0, bounds.Min.Y+y0)
-			c10 := frame.RGBAAt(bounds.Min.X+x1, bounds.Min.Y+y0)
-			c01 := frame.RGBAAt(bounds.Min.X+x0, bounds.Min.Y+y1)
-			c11 := frame.RGBAAt(bounds.Min.X+x1, bounds.Min.Y+y1)
-
-			offset := dst.PixOffset(x, y)
-			dst.Pix[offset] = bilerpByte(c00.R, c10.R, c01.R, c11.R, fx, fy)
-			dst.Pix[offset+1] = bilerpByte(c00.G, c10.G, c01.G, c11.G, fx, fy)
-			dst.Pix[offset+2] = bilerpByte(c00.B, c10.B, c01.B, c11.B, fx, fy)
-			dst.Pix[offset+3] = bilerpByte(c00.A, c10.A, c01.A, c11.A, fx, fy)
+			d := drow + x*4
+			for c := 0; c < 4; c++ {
+				v := uint32(srcPix[p00+c])*w00 + uint32(srcPix[p10+c])*w10 +
+					uint32(srcPix[p01+c])*w01 + uint32(srcPix[p11+c])*w11
+				dstPix[d+c] = byte((v + 32768) >> 16)
+			}
 		}
 	}
 
@@ -614,17 +687,41 @@ func (s *replaySurface) previewImageLocked(frame *image.RGBA, gen uint64, target
 	return dst
 }
 
-func bilerpByte(c00, c10, c01, c11 byte, fx, fy float32) byte {
-	top := float32(c00)*(1-fx) + float32(c10)*fx
-	bottom := float32(c01)*(1-fx) + float32(c11)*fx
-	value := top*(1-fy) + bottom*fy
-	if value < 0 {
-		value = 0
+func (s *replaySurface) previewXTapsLocked(srcW, dstW int) []previewTap {
+	if len(s.previewTaps) == dstW && s.previewTapsSrcW == srcW && s.previewTapsDstW == dstW {
+		return s.previewTaps
 	}
-	if value > 255 {
-		value = 255
+
+	taps := make([]previewTap, dstW)
+	invDstW := float32(srcW) / float32(dstW)
+	for x := 0; x < dstW; x++ {
+		sx := (float32(x)+0.5)*invDstW - 0.5
+		x0 := int(math.Floor(float64(sx)))
+		fx := sx - float32(x0)
+		x1 := x0 + 1
+		if x0 < 0 {
+			x0 = 0
+		}
+		if x0 >= srcW {
+			x0 = srcW - 1
+		}
+		if x1 < 0 {
+			x1 = 0
+		}
+		if x1 >= srcW {
+			x1 = srcW - 1
+		}
+		wx1 := uint32(fx*256 + 0.5)
+		if wx1 > 256 {
+			wx1 = 256
+		}
+		taps[x] = previewTap{x0: x0, x1: x1, wx1: wx1}
 	}
-	return byte(value + 0.5)
+
+	s.previewTaps = taps
+	s.previewTapsSrcW = srcW
+	s.previewTapsDstW = dstW
+	return taps
 }
 
 /* ----------------------------------------------------------------- helpers */

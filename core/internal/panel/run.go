@@ -43,6 +43,7 @@ type view interface {
 	visible() bool
 	setInterval(milliseconds int)
 	setFrame(frame *image.RGBA)
+	acquireFrameBuffer(size int) []byte
 	clearFrame()
 	setStatus(text string)
 	setRange(startUsec, endUsec int64)
@@ -176,7 +177,7 @@ func (s *Session) updatePreviewFrame() {
 		return
 	}
 
-	pixels := make([]byte, int(frame.Width)*int(frame.Height)*4)
+	pixels := s.acquirePixels(int(frame.Width) * int(frame.Height) * 4)
 	frame, ok = s.host.CopyFrame(pixels, s.previewRequestID)
 	if !ok {
 		return
@@ -184,6 +185,15 @@ func (s *Session) updatePreviewFrame() {
 
 	s.dock.SetPreviewPending(false)
 	s.pushFrame(pixels, frame)
+}
+
+// acquirePixels asks the window for a recycled frame buffer so playback does
+// not allocate a full-size image on every tick.
+func (s *Session) acquirePixels(size int) []byte {
+	if s.view != nil {
+		return s.view.acquireFrameBuffer(size)
+	}
+	return make([]byte, size)
 }
 
 func (s *Session) pushFrame(pixels []byte, frame Frame) {
@@ -224,7 +234,7 @@ func (s *Session) advancePlayback() {
 		return
 	}
 
-	pixels := make([]byte, int(frame.Width)*int(frame.Height)*4)
+	pixels := s.acquirePixels(int(frame.Width) * int(frame.Height) * 4)
 	decoded, ok := s.host.NextFrame(pixels, target)
 	if !ok {
 		return

@@ -22,10 +22,12 @@ import (
 var (
 	lifecycleMu   sync.Mutex
 	activeRuntime *panelRuntime
+	startCall     Call
 )
 
-// Start launches the dock window host. The window stays hidden until Toggle is
-// called.
+// Start remembers the native bridge so the first Toggle can create the window
+// on demand. Building the host lazily keeps the window out of OBS startup,
+// where gogpu would otherwise show and focus it for a frame.
 func Start(call Call) bool {
 	if call == nil {
 		return false
@@ -33,27 +35,33 @@ func Start(call Call) bool {
 
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
-	if activeRuntime != nil {
-		return true
-	}
+	startCall = call
+	return true
+}
 
+func newRuntimeLocked(call Call, desired bool) *panelRuntime {
 	rt := &panelRuntime{
 		host: NewHost(call),
 		done: make(chan struct{}),
 	}
 	rt.intervalMs.Store(dockmodel.IdleIntervalMs)
+	rt.desired.Store(desired)
 	activeRuntime = rt
-
 	go rt.run()
-	return true
+	return rt
 }
 
-// Toggle shows or hides the dock window.
+// Toggle shows or hides the dock window, creating the window the first time.
 func Toggle() {
 	lifecycleMu.Lock()
 	rt := activeRuntime
+	created := false
+	if rt == nil && startCall != nil {
+		rt = newRuntimeLocked(startCall, true)
+		created = true
+	}
 	lifecycleMu.Unlock()
-	if rt == nil {
+	if rt == nil || created {
 		return
 	}
 
@@ -66,6 +74,7 @@ func Shutdown() {
 	lifecycleMu.Lock()
 	rt := activeRuntime
 	activeRuntime = nil
+	startCall = nil
 	lifecycleMu.Unlock()
 	if rt == nil {
 		return
@@ -75,6 +84,7 @@ func Shutdown() {
 	rt.desired.Store(false)
 	rt.requestRedraw()
 	<-rt.done
+	rt.shutdownHostOnce()
 }
 
 type panelRuntime struct {
@@ -86,6 +96,7 @@ type panelRuntime struct {
 	tickPending       atomic.Bool
 	intervalMs        atomic.Int64
 	appPtr            atomic.Pointer[gogpu.App]
+	hwnd              atomic.Uintptr
 
 	session *Session
 	surface *replaySurface
@@ -99,9 +110,14 @@ type panelRuntime struct {
 }
 
 func (rt *panelRuntime) requestRedraw() {
-	if a := rt.appPtr.Load(); a != nil {
-		a.RequestRedraw()
+	a := rt.appPtr.Load()
+	if a == nil {
+		return
 	}
+	// A timer or close hook racing with the window teardown must not take the
+	// host process down with a nil dereference inside gogpu.
+	defer func() { _ = recover() }()
+	a.RequestRedraw()
 }
 
 func (rt *panelRuntime) setInterval(ms int) {
@@ -122,7 +138,7 @@ func (rt *panelRuntime) scheduleTick(ms int) {
 	}
 	rt.timer = time.AfterFunc(time.Duration(ms)*time.Millisecond, func() {
 		rt.tickPending.Store(true)
-		rt.requestRedraw()
+		rt.wakeWindow()
 	})
 	rt.timerMu.Unlock()
 }
@@ -143,7 +159,7 @@ func (rt *panelRuntime) shutdownHostOnce() {
 }
 
 func (rt *panelRuntime) run() {
-	defer close(rt.done)
+	defer rt.finish()
 
 	title := textOr(rt.host, "ReplayPro.DockTitle", "OBS Replay Pro")
 	gogpuApp := gogpu.NewApp(gogpu.DefaultConfig().
@@ -159,7 +175,6 @@ func (rt *panelRuntime) run() {
 	rt.appPtr.Store(gogpuApp)
 
 	if rt.shutdownRequested.Load() {
-		rt.shutdownHostOnce()
 		return
 	}
 
@@ -178,21 +193,47 @@ func (rt *panelRuntime) run() {
 	})
 
 	_ = desktop.Run(gogpuApp, uiApp)
+}
 
+// finish tears down the window side of the runtime. The native replay output is
+// only released when the plugin asked for shutdown: a window close (or an
+// unexpected gogpu exit) must leave the running buffer alone, and the runtime
+// must go away so a later Toggle can start a fresh one instead of talking to a
+// destroyed gogpu application.
+func (rt *panelRuntime) finish() {
+	rt.appPtr.Store(nil)
 	rt.stopTimer()
-	session.detach()
-	rt.shutdownHostOnce()
+	rt.uninstallCloseHook()
+	if rt.session != nil {
+		rt.session.detach()
+	}
+	if rt.surface != nil {
+		rt.surface.setVisible(false)
+	}
+	if rt.shutdownRequested.Load() {
+		rt.shutdownHostOnce()
+	}
+
+	lifecycleMu.Lock()
+	if activeRuntime == rt {
+		activeRuntime = nil
+	}
+	lifecycleMu.Unlock()
+	close(rt.done)
 }
 
 func (rt *panelRuntime) update(gogpuApp *gogpu.App) {
 	win := gogpuApp.PrimaryWindow()
+	first := false
 	if win != nil && !rt.windowConfigured {
 		rt.windowConfigured = true
+		first = true
 		win.SetOnClose(func() bool {
 			rt.desired.Store(false)
 			rt.requestRedraw()
 			return false
 		})
+		rt.installCloseHook()
 		if !rt.desired.Load() {
 			win.Hide()
 			rt.visible = false
@@ -201,8 +242,12 @@ func (rt *panelRuntime) update(gogpuApp *gogpu.App) {
 
 	if rt.shutdownRequested.Load() {
 		rt.stopTimer()
-		rt.session.detach()
-		rt.surface.setVisible(false)
+		if rt.session != nil {
+			rt.session.detach()
+		}
+		if rt.surface != nil {
+			rt.surface.setVisible(false)
+		}
 		rt.shutdownHostOnce()
 		if win != nil {
 			win.Hide()
@@ -213,7 +258,9 @@ func (rt *panelRuntime) update(gogpuApp *gogpu.App) {
 
 	want := rt.desired.Load()
 	if want && !rt.visible {
-		if win != nil {
+		// On the very first update the gogpu app has already presented the
+		// window, so showing it again is unnecessary and would steal focus twice.
+		if !first && win != nil {
 			win.Show()
 		}
 		rt.visible = true
